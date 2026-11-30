@@ -330,7 +330,16 @@ class CallSummariseView(_CallScopedView):
             # Already on its way — a second click must not pay twice.
             return Response({"queued": True, "already_running": True}, status=status.HTTP_202_ACCEPTED)
 
-        needs_transcript = not (recording.transcript and recording.transcript_status == "done")
+        # A transcript made for another language (a Tamil call heard as Hindi
+        # before the workspace set its call language) is made again.
+        # Transcripts from before the setting existed were made for Hindi.
+        from apps.ai.tasks import _call_language
+
+        language = _call_language(connection.schema_name)
+        stale_language = (recording.transcript_language or "hi") != language
+        needs_transcript = (
+            not (recording.transcript and recording.transcript_status == "done") or stale_language
+        )
         has_feature = getattr(request, "has_feature", None)
         if needs_transcript and callable(has_feature) and not has_feature(FeatureKey.AI_CALL_TRANSCRIPTION):
             return Response(
@@ -352,7 +361,7 @@ class CallSummariseView(_CallScopedView):
                 transcribing = False
             else:
                 # Transcription hands over to the summary when it finishes.
-                transcribe_call.delay(schema, str(call.pk))
+                transcribe_call.delay(schema, str(call.pk), force=stale_language)
                 transcribing = True
         except Exception:  # noqa: BLE001 — broker unreachable
             insight.status = InsightStatus.PENDING
@@ -362,6 +371,72 @@ class CallSummariseView(_CallScopedView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         return Response({"queued": True, "transcribing": transcribing}, status=status.HTTP_202_ACCEPTED)
+
+
+class AISettingsView(APIView):
+    """
+    GET/PATCH /api/v1/ai/settings/   {"call_language": "ta"}
+
+    The language spoken on this workspace's calls, which the AI listens for
+    when it transcribes a recording (Hindi unless changed). Summaries are
+    always written in English. Anyone with the AI module may read it; only
+    those who manage CRM settings (admins) may change it.
+    """
+
+    def get_permissions(self):
+        perms = [IsAuthenticatedAgent(), feature_required(FeatureKey.AI_CALL_INSIGHTS)()]
+        if self.request.method != "GET":
+            from apps.core.capabilities import Cap
+            from apps.core.permissions import capability_required
+
+            perms.append(capability_required(Cap.CRM_SETTINGS)())
+        return perms
+
+    def _tenant(self):
+        from apps.tenants.models import Tenant
+
+        return Tenant.objects.filter(schema_name=connection.schema_name).first()
+
+    def _payload(self, tenant):
+        from apps.ai.constants import CALL_LANGUAGES, DEFAULT_CALL_LANGUAGE
+
+        code = getattr(tenant, "ai_call_language", "") or DEFAULT_CALL_LANGUAGE
+        return {
+            "call_language": code,
+            "call_language_label": CALL_LANGUAGES.get(code, CALL_LANGUAGES[DEFAULT_CALL_LANGUAGE])[0],
+            "options": [{"code": c, "label": label} for c, (label, _) in CALL_LANGUAGES.items()],
+        }
+
+    def get(self, request):
+        return Response(self._payload(self._tenant()))
+
+    def patch(self, request):
+        from apps.ai.constants import CALL_LANGUAGES
+        from apps.core.constants import AuditAction
+        from apps.superadmin.models import AuditLog
+
+        tenant = self._tenant()
+        if tenant is None:
+            return Response({"error": "no_tenant"}, status=status.HTTP_400_BAD_REQUEST)
+        code = request.data.get("call_language")
+        if code not in CALL_LANGUAGES:
+            return Response(
+                {"error": "invalid", "message": "Pick one of the listed languages."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if code != tenant.ai_call_language:
+            tenant.ai_call_language = code
+            tenant.save(update_fields=["ai_call_language"])
+            AuditLog.log(
+                action=AuditAction.SETTINGS_CHANGE,
+                actor_type="tenant_admin",
+                actor_id=request.user.pk,
+                actor_email=request.user.email,
+                entity_type="Tenant",
+                description=f"AI call language set to {CALL_LANGUAGES[code][0]}",
+                request=request,
+            )
+        return Response(self._payload(tenant))
 
 
 # ============================================================

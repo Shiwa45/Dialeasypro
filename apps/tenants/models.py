@@ -127,6 +127,17 @@ class Tenant(TenantMixin, TimeStampedModel):
         verbose_name="Track all phone calls from the mobile app",
     )
 
+    # The language spoken on this company's calls (see
+    # apps.ai.constants.CALL_LANGUAGES), so the AI transcribes Tamil as Tamil
+    # rather than listening for Hindi. Hindi unless the company picks another
+    # in Settings → AI Call Summary. Summaries are written in English.
+    ai_call_language = models.CharField(
+        max_length=12,
+        default="hi",
+        verbose_name="Language spoken on calls (AI)",
+        help_text="hi, ta, te, kn, ml, bn, mr, gu, pa, or, as, ur, en, or auto (detect).",
+    )
+
     max_agents_override = models.PositiveIntegerField(
         null=True,
         blank=True,

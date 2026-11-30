@@ -5,6 +5,7 @@ Mounted at: /api/v1/ai/
 from django.urls import path
 
 from apps.ai.views import (
+    AISettingsView,
     AIUsageView,
     BackfillView,
     CallAnalyseView,
@@ -27,4 +28,5 @@ urlpatterns = [
     path("insights/", InsightListView.as_view(), name="api_ai_insights"),
     path("backfill/", BackfillView.as_view(), name="api_ai_backfill"),
     path("usage/", AIUsageView.as_view(), name="api_ai_usage"),
+    path("settings/", AISettingsView.as_view(), name="api_ai_settings"),
 ]

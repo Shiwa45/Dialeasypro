@@ -12,7 +12,13 @@ import logging
 
 from pydantic import BaseModel, Field
 
-from apps.ai.constants import MAX_TRANSCRIPT_CHARS, MIN_TRANSCRIPT_CHARS, Sentiment
+from apps.ai.constants import (
+    DEFAULT_CALL_LANGUAGE,
+    MAX_TRANSCRIPT_CHARS,
+    MIN_TRANSCRIPT_CHARS,
+    Sentiment,
+    call_language_name,
+)
 from apps.ai.services.gemini import (
     GeminiError,
     GeminiUnavailable,
@@ -25,12 +31,12 @@ from apps.ai.services.gemini import (
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT_TEMPLATE = """\
 You are a sales-call analyst for an Indian telecalling CRM. You read a \
 transcript of one call between an agent and a lead and return a structured \
 assessment of it.
 
-Calls are usually code-switched between Hindi and English. The transcript is \
+{language_note} The transcript is \
 machine-generated and will contain speech-recognition errors, dropped words, \
 and unreliable speaker attribution — read past them rather than quoting them.
 
@@ -48,6 +54,22 @@ what to do differently, not what they did well.
 - If the transcript is too garbled or too short to support a conclusion, say \
 so in `summary` and leave the other fields empty rather than inventing content.
 """
+
+
+def system_prompt(language: str = DEFAULT_CALL_LANGUAGE) -> str:
+    """The analyst's instructions, naming the language the calls are in."""
+    name = call_language_name(language)
+    if not name:
+        note = "Calls may be in any Indian language, often mixed with English."
+    elif name == "English":
+        note = "Calls are usually in English, sometimes mixed with an Indian language."
+    else:
+        note = f"Calls are usually in {name}, often mixed with English."
+    return SYSTEM_PROMPT_TEMPLATE.format(language_note=note)
+
+
+# Kept for anything that imported it: the default (Hindi) prompt.
+SYSTEM_PROMPT = system_prompt()
 
 
 class InsightSchema(BaseModel):
@@ -101,7 +123,8 @@ def _user_prompt(transcript: str, *, disposition_slugs: list[str], meta: dict) -
     ])
 
 
-def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict) -> dict:
+def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict,
+            language: str = DEFAULT_CALL_LANGUAGE) -> dict:
     """
     Run one transcript through Gemini.
 
@@ -134,7 +157,7 @@ def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict) -> dic
             model=model,
             contents=_user_prompt(transcript, disposition_slugs=disposition_slugs, meta=meta),
             config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
+                system_instruction=system_prompt(language),
                 response_mime_type="application/json",
                 response_schema=InsightSchema,
                 # Analysis, not copywriting: we want the same read twice.

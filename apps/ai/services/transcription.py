@@ -10,7 +10,7 @@ and objections.
 """
 import logging
 
-from apps.ai.constants import MAX_RECORDING_SECONDS
+from apps.ai.constants import DEFAULT_CALL_LANGUAGE, MAX_RECORDING_SECONDS, call_language_name
 from apps.ai.services import audio
 from apps.ai.services.gemini import (
     INLINE_AUDIO_LIMIT,
@@ -24,16 +24,49 @@ from apps.ai.services.gemini import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT = """\
+_PROMPT_TEMPLATE = """\
 Transcribe this recording of a sales phone call between an agent and a lead.
 
-- Write exactly what is said. Do not translate. If the speakers mix Hindi and \
-English, transliterate the Hindi into Latin script as spoken.
+- {language_rule}
+- Write exactly what is said. Do not translate.
 - Label each turn `Agent:` or `Lead:` when you can tell them apart. Use \
 `Speaker 1:` / `Speaker 2:` when you cannot.
 - Do not summarise, comment, or add anything that was not said.
 - If the audio contains no intelligible speech, reply with exactly: NO_SPEECH
 """
+
+
+def prompt(language: str = DEFAULT_CALL_LANGUAGE) -> str:
+    """
+    The transcription instructions for a workspace's call language.
+
+    The old prompt only spoke of Hindi and English, so a Tamil or Telugu call
+    was heard as garbled Hindi or as no speech at all and could never be
+    summarised. Hindi keeps its old rule (Hindi transliterated into Latin
+    script, which reads well next to the English the agents mix in); every
+    other language is written in its own script.
+    """
+    name = call_language_name(language)
+    if not name:
+        rule = ("The call may be in any Indian language (Hindi, Tamil, Telugu, Kannada, "
+                "Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, …), often mixed "
+                "with English. Work out which is spoken and write each language in its "
+                "own script; keep English words in English.")
+    elif name == "Hindi":
+        rule = ("The call is usually in Hindi mixed with English. Transliterate the Hindi "
+                "into Latin script as spoken.")
+    elif name == "English":
+        rule = ("The call is usually in English, sometimes mixed with an Indian language. "
+                "Write any Indian-language words in Latin script as spoken.")
+    else:
+        rule = (f"The call is usually in {name}, often mixed with English (and sometimes "
+                f"Hindi). Write the {name} in {name} script exactly as spoken; keep English "
+                "words in English.")
+    return _PROMPT_TEMPLATE.format(language_rule=rule)
+
+
+# Kept for anything that imported it: the default (Hindi) prompt.
+PROMPT = prompt()
 
 # Re-exported so callers can keep catching the same names.
 TranscriptionError = GeminiError
@@ -79,7 +112,7 @@ def _audio_part(client, data: bytes, mime: str):
     return uploaded, uploaded
 
 
-def transcribe(recording) -> dict:
+def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE) -> dict:
     """
     Transcribe one `calls.CallRecording`.
 
@@ -106,7 +139,7 @@ def transcribe(recording) -> dict:
     model = transcribe_model_name()
     try:
         try:
-            response = client.models.generate_content(model=model, contents=[part, PROMPT])
+            response = client.models.generate_content(model=model, contents=[part, prompt(language)])
         except GeminiError:
             raise
         except Exception as exc:  # SDK / transport errors — retryable
@@ -124,4 +157,4 @@ def transcribe(recording) -> dict:
     if not text or text.strip(" .`'\"").upper() == "NO_SPEECH":
         raise NoSpeech("The recording contains no intelligible speech.")
 
-    return {"text": text, "language": "", "provider": model[:60]}
+    return {"text": text, "language": language, "provider": model[:60]}

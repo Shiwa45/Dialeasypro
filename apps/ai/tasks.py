@@ -30,6 +30,19 @@ def _tenant_has(schema_name: str, feature_key: str) -> bool:
     return bool(mw._get_tenant_features(tenant).get(feature_key, False))
 
 
+def _call_language(schema_name: str) -> str:
+    """The language this workspace's calls are in (Hindi unless set)."""
+    from apps.ai.constants import DEFAULT_CALL_LANGUAGE
+    from apps.tenants.models import Tenant
+
+    lang = (
+        Tenant.objects.filter(schema_name=schema_name)
+        .values_list("ai_call_language", flat=True)
+        .first()
+    )
+    return lang or DEFAULT_CALL_LANGUAGE
+
+
 def _mark_insight(call_id, status: str, error: str = "") -> None:
     """
     Keep the call's summary row in step with the pipeline.
@@ -79,7 +92,7 @@ def transcribe_call(self, schema_name, call_id, force=False):
     _mark_insight(call_id, InsightStatus.PROCESSING)
 
     try:
-        result = transcription.transcribe(recording)
+        result = transcription.transcribe(recording, language=_call_language(schema_name))
     except transcription.TranscriptionUnavailable as exc:
         # Misconfiguration, not a bad recording. Leave it pending so a later
         # run picks it up once GEMINI_API_KEY is set.
@@ -166,6 +179,7 @@ def analyse_call(self, schema_name, call_id):
                 "duration_seconds": call.duration_seconds,
                 "lead_name": getattr(call.lead, "name", None),
             },
+            language=_call_language(schema_name),
         )
     except insights.TranscriptTooShort as exc:
         insight.status = InsightStatus.SKIPPED

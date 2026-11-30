@@ -138,6 +138,22 @@ class Tenant(TenantMixin, TimeStampedModel):
         help_text="hi, ta, te, kn, ml, bn, mr, gu, pa, or, as, ur, en, or auto (detect).",
     )
 
+    # Per-tenant choice of AI provider, overriding the platform default on
+    # the super admin's AI Providers page. Blank = use the default. A
+    # Tamil-calling client can be put on Sarvam while everyone else stays on
+    # the cheaper default, for example.
+    ai_transcription_provider = models.CharField(
+        max_length=20, blank=True, default="",
+        choices=[("", "Platform default"), ("gemini", "Google Gemini"),
+                 ("sarvam", "Sarvam AI"), ("groq", "Groq — Whisper"), ("deepgram", "Deepgram")],
+        verbose_name="AI speech-to-text provider",
+    )
+    ai_summary_provider = models.CharField(
+        max_length=20, blank=True, default="",
+        choices=[("", "Platform default"), ("gemini", "Google Gemini"), ("groq", "Groq — Llama / GPT-OSS")],
+        verbose_name="AI summary provider",
+    )
+
     max_agents_override = models.PositiveIntegerField(
         null=True,
         blank=True,

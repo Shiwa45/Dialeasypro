@@ -288,7 +288,6 @@ class CallSummariseView(_CallScopedView):
 
         from django.utils import timezone
 
-        from apps.ai.services.gemini import is_enabled
 
         call = self.get_call(request, pk)
         if call is None:
@@ -304,10 +303,16 @@ class CallSummariseView(_CallScopedView):
                 {"error": "no_recording", "message": "This call has no recording to summarise."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        if not is_enabled():
+        from apps.ai.services.providers import current_config
+
+        ai_config = current_config()
+        if not ai_config.ready:
+            missing = (ai_config.transcription_provider if not ai_config.transcription_ready
+                       else ai_config.summary_provider)
             return Response(
                 {"error": "ai_not_configured",
-                 "message": "AI summaries are switched off on the server (GEMINI_API_KEY is not set)."},
+                 "message": "AI summaries are not set up yet. Please contact the DialSathi team.",
+                 "detail": ai_config.missing_key_message(missing)},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
@@ -496,7 +501,7 @@ class AIUsageView(APIView):
             transcript_status="done"
         )
         return Response({
-            # Whether the server has GEMINI_API_KEY. Without it nothing is
+            # Whether this tenant's AI providers have keys. Without them nothing is
             # ever transcribed and the screen had no way of saying so.
             "gemini_configured": is_enabled(),
             # Recordings not yet transcribed (waiting, running or failed).

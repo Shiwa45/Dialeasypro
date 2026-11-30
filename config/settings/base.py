@@ -592,6 +592,12 @@ GEMINI_TRANSCRIBE_MODEL = config("GEMINI_TRANSCRIBE_MODEL", default="")
 # AI Call Summary. Set True to go back to summarising every uploaded
 # recording automatically (every connected call then costs audio + text tokens).
 AI_AUTO_SUMMARISE = config("AI_AUTO_SUMMARISE", default=False, cast=bool)
+# Other AI providers. The super admin's "AI providers" page holds the keys
+# and the choice of provider; these .env values are only the fallback when a
+# key there is left blank.
+GROQ_API_KEY = config("GROQ_API_KEY", default="")
+SARVAM_API_KEY = config("SARVAM_API_KEY", default="")
+DEEPGRAM_API_KEY = config("DEEPGRAM_API_KEY", default="")
 
 # ============================================================
 # Razorpay (Payment Gateway — India)
@@ -821,6 +827,13 @@ UNFOLD = {
                         "icon": "settings",
                         "link": reverse_lazy(
                             "admin:superadmin_globalsettings_changelist"
+                        ),
+                    },
+                    {
+                        "title": "AI Providers",
+                        "icon": "neurology",
+                        "link": reverse_lazy(
+                            "admin:superadmin_aiprovidersettings_changelist"
                         ),
                     },
                 ],

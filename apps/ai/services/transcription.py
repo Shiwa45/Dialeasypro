@@ -12,12 +12,12 @@ import logging
 
 from apps.ai.constants import DEFAULT_CALL_LANGUAGE, MAX_RECORDING_SECONDS, call_language_name
 from apps.ai.services import audio
+from apps.ai.services.providers import PermanentProviderError
 from apps.ai.services.gemini import (
     INLINE_AUDIO_LIMIT,
     GeminiError,
     GeminiUnavailable,
     get_client,
-    is_enabled,
     raise_if_blocked,
     transcribe_model_name,
 )
@@ -79,7 +79,7 @@ class NoSpeech(GeminiError):
 
 # Failures that are about the recording itself, not about Gemini being busy:
 # retrying only burns audio tokens.
-PERMANENT_ERRORS = (NoSpeech, audio.AudioError)
+PERMANENT_ERRORS = (NoSpeech, audio.AudioError, PermanentProviderError)
 
 __all__ = [
     "NoSpeech",
@@ -112,7 +112,14 @@ def _audio_part(client, data: bytes, mime: str):
     return uploaded, uploaded
 
 
-def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE) -> dict:
+def is_enabled() -> bool:
+    """Whether this tenant's speech-to-text provider has a key."""
+    from apps.ai.services.providers import current_config
+
+    return current_config().transcription_ready
+
+
+def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE, config=None) -> dict:
     """
     Transcribe one `calls.CallRecording`.
 
@@ -120,8 +127,11 @@ def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE) -> dict:
     Raises TranscriptionUnavailable when unconfigured, NoSpeech / AudioError
     for a recording that can't be transcribed, TranscriptionError otherwise.
     """
-    if not is_enabled():
-        raise GeminiUnavailable("GEMINI_API_KEY is not set.")
+    from apps.ai.services import providers
+
+    cfg = config or providers.current_config()
+    if not cfg.transcription_ready:
+        raise GeminiUnavailable(cfg.missing_key_message(cfg.transcription_provider))
 
     if recording.duration_seconds and recording.duration_seconds > MAX_RECORDING_SECONDS:
         raise audio.AudioError(
@@ -133,10 +143,17 @@ def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE) -> dict:
     # (.amr, .3gp, .m4a) — see services/audio.py.
     data, mime = audio.prepare(recording)
 
-    client = get_client()
+    if cfg.transcription_provider != "gemini":
+        text, provider_label = providers.transcribe_audio(cfg, data, mime, language)
+        text = (text or "").strip()
+        if not text or text.strip(" .`'\"").upper() == "NO_SPEECH":
+            raise NoSpeech("The recording contains no intelligible speech.")
+        return {"text": text, "language": language, "provider": provider_label[:60]}
+
+    client = get_client(cfg.key("gemini"))
     part, uploaded = _audio_part(client, data, mime)
 
-    model = transcribe_model_name()
+    model = transcribe_model_name(cfg.gemini_transcribe_model, cfg.gemini_model)
     try:
         try:
             response = client.models.generate_content(model=model, contents=[part, prompt(language)])

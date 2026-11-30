@@ -55,25 +55,40 @@ class GeminiUnavailable(GeminiError):
 
 
 def is_enabled() -> bool:
-    return bool(getattr(settings, "GEMINI_API_KEY", ""))
+    """Whether the AI pipeline can run for the current tenant (any provider)."""
+    from apps.ai.services.providers import current_config
+
+    return current_config().ready
 
 
-def get_client():
-    """Build a Gemini client. Import is lazy so the web process boots without it."""
+def get_client(api_key: str | None = None):
+    """
+    Build a Gemini client. Import is lazy so the web process boots without it.
+
+    The key normally comes from the super admin's AI Providers page (see
+    services/providers.py); with none given, the server's GEMINI_API_KEY.
+    """
     from google import genai
 
-    api_key = getattr(settings, "GEMINI_API_KEY", "")
+    api_key = api_key or getattr(settings, "GEMINI_API_KEY", "")
     if not api_key:
-        raise GeminiUnavailable("GEMINI_API_KEY is not set.")
+        raise GeminiUnavailable(
+            "No API key is set for Google Gemini. Add it in the super admin under "
+            "System → AI Providers."
+        )
     return genai.Client(api_key=api_key)
 
 
-def model_name() -> str:
-    return getattr(settings, "GEMINI_MODEL", DEFAULT_MODEL)
+def model_name(override: str = "") -> str:
+    return override or getattr(settings, "GEMINI_MODEL", DEFAULT_MODEL)
 
 
-def transcribe_model_name() -> str:
-    return getattr(settings, "GEMINI_TRANSCRIBE_MODEL", "") or model_name()
+def transcribe_model_name(override: str = "", summary_override: str = "") -> str:
+    return (
+        override
+        or getattr(settings, "GEMINI_TRANSCRIBE_MODEL", "")
+        or model_name(summary_override)
+    )
 
 
 def mime_for(fmt: str) -> str:

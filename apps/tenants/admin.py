@@ -428,6 +428,19 @@ class TenantAdmin(ModelAdmin):
             },
         ),
         (
+            "AI",
+            {
+                "fields": ("ai_transcription_provider", "ai_summary_provider", "ai_call_language"),
+                "description": (
+                    "Leave the providers on “Platform default” to use System → AI Providers. "
+                    "Pick one here to put just this tenant on another service — e.g. Sarvam for "
+                    "a client whose calls are in Tamil. The call language is also editable by the "
+                    "tenant's admin in their own Settings."
+                ),
+                "classes": ("collapse",),
+            },
+        ),
+        (
             "Onboarding",
             {
                 "fields": ("onboarding_completed", "onboarding_step"),

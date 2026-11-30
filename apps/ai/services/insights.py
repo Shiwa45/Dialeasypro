@@ -23,7 +23,6 @@ from apps.ai.services.gemini import (
     GeminiError,
     GeminiUnavailable,
     get_client,
-    is_enabled,
     model_name,
     raise_if_blocked,
     token_counts,
@@ -124,7 +123,7 @@ def _user_prompt(transcript: str, *, disposition_slugs: list[str], meta: dict) -
 
 
 def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict,
-            language: str = DEFAULT_CALL_LANGUAGE) -> dict:
+            language: str = DEFAULT_CALL_LANGUAGE, config=None) -> dict:
     """
     Run one transcript through Gemini.
 
@@ -147,11 +146,18 @@ def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict,
             f"{MAX_TRANSCRIPT_CHARS} limit. Likely a stuck transcription run."
         )
 
-    if not is_enabled():
-        raise InsightUnavailable("GEMINI_API_KEY is not set.")
+    from apps.ai.services import providers
 
-    client = get_client()
-    model = model_name()
+    cfg = config or providers.current_config()
+    if not cfg.summary_ready:
+        raise InsightUnavailable(cfg.missing_key_message(cfg.summary_provider))
+
+    if cfg.summary_provider == "groq":
+        return _analyse_with_groq(cfg, transcript, disposition_slugs=disposition_slugs,
+                                  meta=meta, language=language)
+
+    client = get_client(cfg.key("gemini"))
+    model = model_name(cfg.gemini_model)
     try:
         response = client.models.generate_content(
             model=model,
@@ -176,30 +182,80 @@ def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict,
     if parsed is None:
         raise InsightRequestFailed("Gemini returned no structured output.")
 
-    sentiment = parsed.sentiment.strip().lower()
+    input_tokens, output_tokens = token_counts(response)
+    return _clean(parsed, disposition_slugs, model, input_tokens, output_tokens)
+
+
+def _clean(parsed: "InsightSchema", disposition_slugs: list[str], model: str,
+           input_tokens: int, output_tokens: int) -> dict:
+    """Validate the model's answer into what CallInsight stores."""
+    sentiment = (parsed.sentiment or "").strip().lower()
     if sentiment not in Sentiment.ALL:
         sentiment = Sentiment.NEUTRAL
 
-    disposition = parsed.suggested_disposition.strip()
+    disposition = (parsed.suggested_disposition or "").strip()
     if disposition not in disposition_slugs:
         # The model invented a slug. Drop it — a wrong disposition would fire
         # the wrong follow-up automation.
         if disposition:
-            logger.warning("Gemini suggested unknown disposition %r; discarding.", disposition)
+            logger.warning("Model suggested unknown disposition %r; discarding.", disposition)
         disposition = ""
 
-    input_tokens, output_tokens = token_counts(response)
+    try:
+        score = float(parsed.sentiment_score)
+    except (TypeError, ValueError):
+        score = 0.0
 
     return {
-        "summary": parsed.summary.strip(),
+        "summary": (parsed.summary or "").strip(),
         "sentiment": sentiment,
-        "sentiment_score": max(-1.0, min(1.0, float(parsed.sentiment_score))),
-        "key_points": [p.strip() for p in parsed.key_points if p.strip()],
-        "objections": [o.strip() for o in parsed.objections if o.strip()],
-        "next_action": parsed.next_action.strip(),
+        "sentiment_score": max(-1.0, min(1.0, score)),
+        "key_points": [str(p).strip() for p in parsed.key_points if str(p).strip()],
+        "objections": [str(o).strip() for o in parsed.objections if str(o).strip()],
+        "next_action": (parsed.next_action or "").strip(),
         "suggested_disposition": disposition,
-        "coaching_notes": parsed.coaching_notes.strip(),
+        "coaching_notes": (parsed.coaching_notes or "").strip(),
         "model": model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
     }
+
+
+def _analyse_with_groq(cfg, transcript: str, *, disposition_slugs: list[str], meta: dict,
+                       language: str) -> dict:
+    """The same analysis on a Groq chat model, asked for JSON."""
+    from apps.ai.services import providers
+
+    fields = ", ".join(
+        f"{name} ({f.description})" for name, f in InsightSchema.model_fields.items()
+    )
+    try:
+        data, in_tok, out_tok = providers.groq_summarise(
+            cfg,
+            system_prompt(language),
+            _user_prompt(transcript, disposition_slugs=disposition_slugs, meta=meta),
+            fields,
+        )
+    except providers.ProviderUnavailable as exc:
+        raise InsightUnavailable(str(exc)) from exc
+    except providers.PermanentProviderError as exc:
+        raise InsightError(str(exc)) from exc
+    except GeminiError as exc:
+        raise InsightRequestFailed(str(exc)) from exc
+
+    # Models sometimes leave a key out or send a list as a string; fill the
+    # gaps rather than failing a paid request over formatting.
+    defaults = {"summary": "", "sentiment": "neutral", "sentiment_score": 0.0, "key_points": [],
+                "objections": [], "next_action": "", "suggested_disposition": "",
+                "coaching_notes": ""}
+    merged = {**defaults, **{k: v for k, v in (data or {}).items() if k in defaults and v is not None}}
+    for list_key in ("key_points", "objections"):
+        if isinstance(merged[list_key], str):
+            merged[list_key] = [merged[list_key]] if merged[list_key].strip() else []
+    try:
+        parsed = InsightSchema.model_validate(merged)
+    except Exception as exc:  # noqa: BLE001 — pydantic ValidationError
+        raise InsightRequestFailed(f"Groq's summary was not in the expected shape: {exc}") from exc
+    if not parsed.summary.strip():
+        raise InsightRequestFailed("Groq returned an empty summary.")
+    return _clean(parsed, disposition_slugs, f"groq:{cfg.groq_summary_model}", in_tok, out_tok)

@@ -77,9 +77,12 @@ def transcribe_call(self, schema_name, call_id, force=False):
     if recording is None:
         return {"skipped": "no_recording"}
 
-    if not transcription.is_enabled():
+    from apps.ai.services.providers import config_for
+
+    cfg = config_for(schema_name)
+    if not cfg.transcription_ready:
         _mark_insight(call_id, InsightStatus.PENDING,
-                      "Waiting for the server's GEMINI_API_KEY to be set.")
+                      cfg.missing_key_message(cfg.transcription_provider))
         return {"skipped": "no_api_key_configured"}
 
     if not force and recording.transcript_status == TranscriptStatus.DONE and recording.transcript:
@@ -92,14 +95,13 @@ def transcribe_call(self, schema_name, call_id, force=False):
     _mark_insight(call_id, InsightStatus.PROCESSING)
 
     try:
-        result = transcription.transcribe(recording, language=_call_language(schema_name))
+        result = transcription.transcribe(recording, language=_call_language(schema_name), config=cfg)
     except transcription.TranscriptionUnavailable as exc:
-        # Misconfiguration, not a bad recording. Leave it pending so a later
-        # run picks it up once GEMINI_API_KEY is set.
+        # Misconfiguration (no key, or the provider rejected it), not a bad
+        # recording. Leave it pending so a later run picks it up once fixed.
         recording.transcript_status = TranscriptStatus.PENDING
         recording.save(update_fields=["transcript_status"])
-        _mark_insight(call_id, InsightStatus.PENDING,
-                      "Waiting for the server's GEMINI_API_KEY to be set.")
+        _mark_insight(call_id, InsightStatus.PENDING, str(exc))
         logger.warning("[ai] transcription unavailable for %s: %s", call_id, exc)
         return {"skipped": "no_api_key_configured"}
     except transcription.PERMANENT_ERRORS as exc:
@@ -138,7 +140,7 @@ def transcribe_call(self, schema_name, call_id, force=False):
 
 @shared_task(base=TenantAwareTask, bind=True, max_retries=3, default_retry_delay=300)
 def analyse_call(self, schema_name, call_id):
-    """Run Gemini over an existing transcript and store the insight."""
+    """Summarise an existing transcript with the tenant's summary provider."""
     from apps.ai.models import CallInsight
     from apps.ai.services import insights
     from apps.calls.models import CallDisposition, CallLog
@@ -146,7 +148,11 @@ def analyse_call(self, schema_name, call_id):
 
     if not _tenant_has(schema_name, FeatureKey.AI_CALL_INSIGHTS):
         return {"skipped": "feature_not_enabled"}
-    if not insights.is_enabled():
+    from apps.ai.services.providers import config_for
+
+    cfg = config_for(schema_name)
+    if not cfg.summary_ready:
+        _mark_insight(call_id, InsightStatus.PENDING, cfg.missing_key_message(cfg.summary_provider))
         return {"skipped": "no_api_key_configured"}
 
     call = (
@@ -180,6 +186,7 @@ def analyse_call(self, schema_name, call_id):
                 "lead_name": getattr(call.lead, "name", None),
             },
             language=_call_language(schema_name),
+            config=cfg,
         )
     except insights.TranscriptTooShort as exc:
         insight.status = InsightStatus.SKIPPED
@@ -188,7 +195,8 @@ def analyse_call(self, schema_name, call_id):
         return {"skipped": "transcript_too_short"}
     except insights.InsightUnavailable as exc:
         insight.status = InsightStatus.PENDING
-        insight.save(update_fields=["status"])
+        insight.error = str(exc)[:500]
+        insight.save(update_fields=["status", "error"])
         logger.warning("[ai] insights unavailable for %s: %s", call_id, exc)
         return {"skipped": "no_api_key_configured"}
     except insights.InsightRequestFailed as exc:

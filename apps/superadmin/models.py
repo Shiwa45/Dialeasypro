@@ -10,6 +10,8 @@ SupportNote   → Internal notes on tenants (visible only to super admins)
 import uuid
 
 from django.db import models
+
+from apps.core.crypto import EncryptedJSONField
 from django.utils import timezone
 
 from apps.core.constants import AuditAction
@@ -221,6 +223,90 @@ class GlobalSettings(TimeStampedModel):
         )
         cache.delete(f"global_setting:{key}")
         return obj
+
+
+class AIProviderSettings(TimeStampedModel):
+    """
+    Which AI services the platform uses for call summaries, and their keys.
+
+    One row (pk=1), edited in the super admin under System → AI Providers.
+    Two jobs, each with its own provider:
+      * speech-to-text — the recording becomes a transcript
+        (Gemini, Sarvam, Groq Whisper or Deepgram);
+      * summary — the transcript becomes the summary, sentiment and next
+        step (Gemini or Groq).
+    A tenant can override either choice on its own page (Tenant →
+    AI). Keys are encrypted at rest; a blank key falls back to the server's
+    .env value (GEMINI_API_KEY, GROQ_API_KEY, SARVAM_API_KEY, DEEPGRAM_API_KEY).
+    """
+
+    TRANSCRIPTION_CHOICES = [
+        ("gemini", "Google Gemini"),
+        ("sarvam", "Sarvam AI (best for Indian languages)"),
+        ("groq", "Groq — Whisper (cheapest)"),
+        ("deepgram", "Deepgram — Nova-3"),
+    ]
+    SUMMARY_CHOICES = [
+        ("gemini", "Google Gemini"),
+        ("groq", "Groq — Llama / GPT-OSS"),
+    ]
+    PROVIDERS = ("gemini", "groq", "sarvam", "deepgram")
+
+    transcription_provider = models.CharField(
+        max_length=20, choices=TRANSCRIPTION_CHOICES, default="gemini",
+        verbose_name="Speech-to-text provider (default)",
+    )
+    summary_provider = models.CharField(
+        max_length=20, choices=SUMMARY_CHOICES, default="gemini",
+        verbose_name="Summary provider (default)",
+    )
+    # {"gemini": "...", "groq": "...", "sarvam": "...", "deepgram": "..."}
+    api_keys = EncryptedJSONField(default=dict, blank=True)
+
+    gemini_model = models.CharField(
+        max_length=80, blank=True, default="",
+        help_text="Model for summaries. Blank = the server default (GEMINI_MODEL).",
+    )
+    gemini_transcribe_model = models.CharField(
+        max_length=80, blank=True, default="",
+        help_text="Model for speech-to-text. Blank = same as the summary model. "
+                  "A Flash-Lite model is much cheaper.",
+    )
+    groq_transcribe_model = models.CharField(max_length=80, default="whisper-large-v3-turbo")
+    groq_summary_model = models.CharField(max_length=80, default="llama-3.3-70b-versatile")
+    sarvam_model = models.CharField(max_length=80, default="saaras:v4")
+    deepgram_model = models.CharField(max_length=80, default="nova-3")
+
+    updated_by = models.EmailField(blank=True, default="")
+
+    class Meta:
+        verbose_name = "AI providers"
+        verbose_name_plural = "AI providers"
+
+    def __str__(self):
+        return "AI providers"
+
+    @classmethod
+    def get_solo(cls) -> "AIProviderSettings":
+        """
+        The one row, created with defaults the first time it is asked for.
+
+        Not cached: a cached copy would put the decrypted keys in Redis. It is
+        one indexed read, made once per summary task.
+        """
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        # The settings row is never deleted; clear the keys instead.
+        return 0, {}
+
+    def stored_key(self, provider: str) -> str:
+        return (self.api_keys or {}).get(provider, "") or ""
 
 
 class SupportNote(TimeStampedModel):

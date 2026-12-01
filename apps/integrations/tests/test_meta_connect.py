@@ -414,3 +414,62 @@ def test_status_and_form_settings_api(client, admin, page):
     with patch("apps.integrations.views.check_may_activate"):
         r = api.post("/api/v1/integrations/meta/connect/start/")
     assert r.status_code == 200 and r.json()["url"].startswith("https://www.facebook.com/")
+
+
+@override_settings(**META)
+def test_a_form_puts_its_leads_in_a_campaign_shared_by_its_members(page):
+    """A form mapped to a campaign: leads land in it, dealt out among its members."""
+    from apps.leads.models import Campaign
+
+    _connected(page)
+    a = Agent.objects.create_agent(email="ca@x.com", name="CA", password="Pw@12345678")
+    b = Agent.objects.create_agent(email="cb@x.com", name="CB", password="Pw@12345678")
+    camp = Campaign.objects.create(name="Diwali offer")
+    camp.members.set([a, b])
+    MetaLeadForm.objects.create(page=page, form_id="F1", campaign=camp)
+    graph = FakeGraph({("GET", f"L{i}"): _lead_json(f"L{i}", phone=f"+91981230000{i}") for i in range(1, 4)})
+    with patch("apps.integrations.meta_connect.requests.request", graph):
+        for i in range(1, 4):
+            meta_connect.handle_leadgen("P1", "F1", f"L{i}")
+    leads = [Lead.objects.get(source_lead_id=f"L{i}") for i in range(1, 4)]
+    assert all(lead.campaign == camp for lead in leads)
+    assert [lead.assigned_to for lead in leads] == [a, b, a]
+
+
+@override_settings(**META)
+def test_a_forms_own_agent_still_wins_over_the_campaign_rotation(page):
+    from apps.leads.models import Campaign
+
+    _connected(page)
+    asha = Agent.objects.create_agent(email="asha2@x.com", name="Asha", password="Pw@12345678")
+    other = Agent.objects.create_agent(email="o@x.com", name="O", password="Pw@12345678")
+    camp = Campaign.objects.create(name="Pune")
+    camp.members.set([other])
+    MetaLeadForm.objects.create(page=page, form_id="F1", assign_mode="agent", assign_agent=asha, campaign=camp)
+    graph = FakeGraph({("GET", "L1"): _lead_json("L1")})
+    with patch("apps.integrations.meta_connect.requests.request", graph):
+        meta_connect.handle_leadgen("P1", "F1", "L1")
+    lead = Lead.objects.get(source_lead_id="L1")
+    assert lead.assigned_to == asha and lead.campaign == camp
+
+
+def test_the_form_api_sets_and_clears_the_campaign(page, admin):
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from apps.integrations.meta_connect_views import MetaConnectFormView
+    from apps.leads.models import Campaign
+
+    camp = Campaign.objects.create(name="Loans")
+    archived = Campaign.objects.create(name="Old", is_active=False)
+    MetaLeadForm.objects.create(page=page, form_id="F1")
+
+    def patch_form(data):
+        request = APIRequestFactory().patch("/x/", data, format="json")
+        force_authenticate(request, user=admin)
+        return MetaConnectFormView.as_view()(request, form_id="F1")
+
+    r = patch_form({"campaign": camp.pk})
+    assert r.status_code == 200 and r.data["campaign"] == camp.pk and r.data["campaign_name"] == "Loans"
+    assert patch_form({"campaign": archived.pk}).status_code == 400
+    r = patch_form({"campaign": None})
+    assert r.data["campaign"] is None

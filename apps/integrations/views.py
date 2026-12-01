@@ -205,13 +205,16 @@ class BaseWebhookView(View):
         )
 
     def _create_or_update_lead(self, lead_data: dict, config, duplicate_action: str = "skip",
-                               assign_to=None):
+                               assign_to=None, campaign=None):
         """
         Core lead creation logic — shared by all webhook handlers.
         Returns (created: bool, lead).
 
         `assign_to`: an agent who takes the new lead instead of the
         integration's auto-assign setting (a Facebook form's own owner).
+        `campaign`: the sales campaign the lead goes into. With no agent
+        named, a campaign that shares its leads gives it to its next member,
+        before the integration's own auto-assign is considered.
         """
         from apps.leads.models import Lead, LeadActivity
         from apps.authentication.models import Agent
@@ -222,8 +225,13 @@ class BaseWebhookView(View):
 
         existing = Lead.objects.filter(phone=phone, is_deleted=False).first()
 
+        if campaign is not None and not campaign.is_active:
+            campaign = None
+
         # Determine assigned agent
         assigned_to = assign_to
+        if assigned_to is None and campaign is not None and not existing:
+            assigned_to = campaign.next_member()
         if assigned_to is None and config and config.options.get("auto_assign_to"):
             assigned_to = Agent.objects.filter(
                 pk=config.options["auto_assign_to"], is_active=True
@@ -245,6 +253,9 @@ class BaseWebhookView(View):
                     if value and not getattr(existing, field, ""):
                         setattr(existing, field, value)
                         changed[field] = value
+                if campaign is not None and not existing.campaign_id:
+                    existing.campaign = campaign
+                    changed["campaign"] = campaign
                 if changed:
                     existing.save(update_fields=list(changed.keys()))
                 # Fill custom values even on dedupe-update.
@@ -280,6 +291,7 @@ class BaseWebhookView(View):
             ad_name=lead_data.get("ad_name", "")[:300],
             priority=lead_data.get("priority", LeadPriority.WARM),
             assigned_to=assigned_to,
+            campaign=campaign,
         )
         note_leads_created(1)
         if batch is not None:

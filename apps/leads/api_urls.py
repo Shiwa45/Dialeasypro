@@ -6,6 +6,8 @@ Mounted at: /api/v1/leads/  (in config/urls.py)
 """
 from django.urls import path
 
+from apps.leads.campaigns import CampaignDetailView, CampaignListCreateView, LeadBulkCampaignView
+
 from apps.leads.views import (
     LeadExportView,
     AvailableQueuesView,
@@ -53,6 +55,11 @@ urlpatterns = [
     # ---- Lead batches --------------------------------------
     # Declared BEFORE "<int:pk>/" — otherwise "batches" is captured by the
     # lead-detail route and every batch request dies on an int coercion.
+    # Sales campaigns
+    path("campaigns/", CampaignListCreateView.as_view(), name="api_lead_campaigns"),
+    path("campaigns/<int:pk>/", CampaignDetailView.as_view(), name="api_lead_campaign_detail"),
+    path("bulk-campaign/", LeadBulkCampaignView.as_view(), name="api_lead_bulk_campaign"),
+
     path("batches/", LeadBatchListView.as_view(), name="api_lead_batches"),
     path("batches/distribute/", LeadBatchDistributeView.as_view(), name="api_lead_batch_distribute"),
     path("batches/<int:pk>/", LeadBatchDetailView.as_view(), name="api_lead_batch_detail"),

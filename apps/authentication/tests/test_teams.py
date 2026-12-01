@@ -6,8 +6,8 @@ an agent IN a team did not. Teams could be listed and created and nothing
 else — no rename, no disband, and no way to add a member through any
 interface. Both rules that depend on membership were therefore inert:
 
-  * a MANAGER only sees agents who share a team with them, so a manager saw
-    nobody at all;
+  * a MANAGER only saw agents who shared a team with them, so a manager saw
+    nobody at all (a manager now sees every agent, as they see every lead);
   * a SENIOR AGENT sees their teammates' leads, so they saw only their own.
 
 And AgentTeam.is_team_lead has promised since the model was written that
@@ -188,17 +188,17 @@ def test_an_agent_cannot_change_team_membership(agents):
 
 # ---- What membership actually does ------------------------------------
 
-def test_a_manager_sees_the_agents_who_share_their_team(admin, agents):
+def test_a_manager_sees_every_agent_like_every_lead(admin, agents):
     """
-    The manager's agent list filters on shared teams. With no way to add a
-    member, a manager saw an empty list.
+    A manager sees every lead, so they see every agent too. The list used to
+    be cut down to agents sharing a team with the manager, which left the
+    Leads screen's agent filter empty for a manager in no team.
     """
     manager = Agent.objects.create_agent(
         email="mgr@example.com", name="Manager", password="Pw@12345678",
         role=AgentRole.MANAGER,
     )
     team = Team.objects.create(name="North Zone")
-    _add_member(admin, team, manager)
     _add_member(admin, team, agents[0])
 
     request = APIRequestFactory().get("/api/v1/auth/agents/")
@@ -207,8 +207,7 @@ def test_a_manager_sees_the_agents_who_share_their_team(admin, agents):
     response.render()
 
     names = {a["name"] for a in response.data["results"]}
-    assert "Agent 0" in names
-    assert "Agent 2" not in names, "not in the manager's team"
+    assert {"Agent 0", "Agent 2"} <= names
 
 
 def test_a_team_lead_sees_their_teams_leads(admin, agents):

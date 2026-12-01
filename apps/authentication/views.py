@@ -530,8 +530,6 @@ class AgentListAPIView(generics.ListCreateAPIView):
         return AgentSerializer
 
     def get_queryset(self):
-        agent = self.request.user
-
         # ?is_active=false lists deactivated agents (e.g. the "Deactivated"
         # tab, or the Unassign Leads picker which needs former agents too);
         # ?is_active=all lists both. Default stays active-only so existing
@@ -544,11 +542,11 @@ class AgentListAPIView(generics.ListCreateAPIView):
         else:
             qs = Agent.objects.filter(is_active=True).order_by("name")
 
-        # Managers see agents in their teams; admins see all
-        if agent.role == AgentRole.MANAGER:
-            team_ids = agent.team_memberships.values_list("team_id", flat=True)
-            qs = qs.filter(team_memberships__team_id__in=team_ids).distinct()
-
+        # Managers and admins see every agent. A manager used to see only the
+        # agents sharing a team with them — while seeing EVERY lead — so the
+        # Leads screen's agent filter and the assign lists were empty for a
+        # manager in no team, and partial for one in some: they could see a
+        # lead's owner on the row but not pick that agent to filter by.
         return qs
 
     def perform_create(self, serializer):

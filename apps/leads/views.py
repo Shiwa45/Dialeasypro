@@ -221,7 +221,9 @@ class LeadListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         # Role-based visibility (agents see only their assigned leads).
-        qs = leads_visible_to(self.request.user).select_related("assigned_to", "batch", "last_disposition")
+        qs = leads_visible_to(self.request.user).select_related(
+            "assigned_to", "batch", "campaign", "last_disposition",
+        )
 
         # ---- Query param filters ----
         params = self.request.query_params
@@ -262,8 +264,15 @@ class LeadListCreateView(generics.ListCreateAPIView):
         if city := params.get("city"):
             qs = qs.filter(city__icontains=city)
 
+        # The sales campaign (id, or "none" for leads in no campaign).
         if campaign := params.get("campaign"):
-            qs = qs.filter(campaign_name__icontains=campaign)
+            if campaign == "none":
+                qs = qs.filter(campaign__isnull=True)
+            elif campaign.isdigit():
+                qs = qs.filter(campaign_id=int(campaign))
+        # The ad campaign the lead came from (Meta/Google), by name.
+        if ad_campaign := params.get("ad_campaign"):
+            qs = qs.filter(campaign_name__icontains=ad_campaign)
 
         if search := params.get("search"):
             from apps.leads.search import lead_search_q
@@ -301,11 +310,25 @@ class LeadListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         agent = self.request.user
 
-        # Set assigned_to to current agent if not specified
-        if not serializer.validated_data.get("assigned_to"):
+        # No owner named: a manager or admin adding a lead to a campaign that
+        # shares its leads hands it to the next member; otherwise the person
+        # adding it keeps it.
+        campaign = serializer.validated_data.get("campaign")
+        share = (
+            not serializer.validated_data.get("assigned_to")
+            and campaign is not None
+            and agent.role in (AgentRole.ADMIN, AgentRole.MANAGER)
+        )
+        if not serializer.validated_data.get("assigned_to") and not share:
             serializer.validated_data["assigned_to"] = agent
 
         lead = serializer.save()
+        if share:
+            from apps.leads.campaigns import assign_from_campaign
+
+            if not assign_from_campaign(lead, campaign, actor=agent):
+                Lead.objects.filter(pk=lead.pk).update(assigned_to=agent, assigned_at=timezone.now())
+                lead.assigned_to = agent
 
         AuditLog.log(
             action=AuditAction.CREATE,
@@ -410,6 +433,9 @@ class LeadDetailView(generics.RetrieveUpdateDestroyAPIView):
                 performed_by=self.request.user,
                 meta={"old_status": old_status, "new_status": new_status},
             )
+            from apps.leads.followup_rules import settle_after_status_change
+
+            settle_after_status_change(lead, new_status, by_person=True)
 
 
 class LeadStatusUpdateView(APIView):
@@ -602,6 +628,8 @@ class LeadDistributeView(APIView):
         qs = Lead.objects.filter(is_deleted=False)
         if d.get("batch_ids"):
             qs = qs.filter(batch_id__in=d["batch_ids"])
+        if d.get("campaign_ids"):
+            qs = qs.filter(campaign_id__in=d["campaign_ids"])
         if d.get("only_unassigned"):
             qs = qs.filter(assigned_to__isnull=True)
         if d.get("statuses"):
@@ -1001,8 +1029,32 @@ class LeadImportView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # The campaign every lead in the file goes into (optional).
+        campaign = None
+        if raw_campaign := str(request.data.get("campaign") or "").strip():
+            from apps.leads.models import Campaign
+
+            campaign = Campaign.objects.filter(pk=raw_campaign if raw_campaign.isdigit() else 0).first()
+            if campaign is None or not campaign.is_active:
+                return Response(
+                    {"error": "campaign_invalid",
+                     "message": "That campaign was not found or is archived.",
+                     "detail": {"campaign": ["Pick an active campaign."]}},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            # Nobody chosen to take the leads: a campaign that shares its
+            # leads deals them out among its members.
+            if not auto_assign and assigned_to is None and campaign.auto_assign:
+                member_ids = list(
+                    Agent.objects.filter(lead_campaigns=campaign, is_active=True)
+                    .order_by("pk").values_list("pk", flat=True)
+                )
+                if member_ids:
+                    auto_assign, assign_to_agents = True, member_ids
+
         # Create import job
         job = LeadImportJob.objects.create(
+            campaign=campaign,
             imported_by=request.user,
             file=file,
             original_filename=file.name,
@@ -1403,6 +1455,11 @@ class LeadExportView(APIView):
                 qs = qs.filter(assigned_to__isnull=True)
             else:
                 qs = qs.filter(assigned_to_id=assigned_to)
+        if campaign := params.get("campaign"):
+            if campaign == "none":
+                qs = qs.filter(campaign__isnull=True)
+            elif campaign.isdigit():
+                qs = qs.filter(campaign_id=int(campaign))
         if batch := params.get("batch"):
             qs = qs.filter(batch_id=batch)
         if city := params.get("city"):
@@ -1431,13 +1488,13 @@ class LeadExportView(APIView):
         fields = [
             "name", "phone", "alternate_phone", "email", "city", "state",
             "source", "status", "priority", "score", "budget", "requirement",
-            "deal_value", "assigned_to__name", "next_followup_at",
+            "deal_value", "assigned_to__name", "campaign__name", "next_followup_at",
             "last_contacted_at", "contact_count", "is_dnd", "created_at",
         ]
         headers = [
             "Name", "Phone", "Alt Phone", "Email", "City", "State",
             "Source", "Status", "Priority", "Score", "Budget (₹)", "Requirement",
-            "Deal Value (₹)", "Assigned To", "Next Follow-up",
+            "Deal Value (₹)", "Assigned To", "Campaign", "Next Follow-up",
             "Last Contacted", "Contact Count", "DND", "Created At",
         ]
 

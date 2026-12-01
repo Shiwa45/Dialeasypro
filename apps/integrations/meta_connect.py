@@ -461,6 +461,7 @@ def handle_leadgen(page_id: str, form_id: str, leadgen_id: str, *, lead_json: di
     try:
         created, lead = view._create_or_update_lead(
             lead_data, config, duplicate_action=dup_action, assign_to=pick_assignee(form),
+            campaign=form.campaign if form is not None and form.campaign_id else None,
         )
     except PlanLimitExceededException:
         page.last_error = "Lead limit of your plan reached — new Facebook leads are waiting."

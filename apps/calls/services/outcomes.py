@@ -233,12 +233,25 @@ def _apply_call_outcome(call, *, actor=None, new_dial: bool = True, followup_at=
     # automatic follow-up is open per lead. A time the agent gives
     # (followup_at) replaces it. Once the lead has been reached, or closed, a
     # pending automatic one is retired.
+    closes = (status or lead.status) in LeadStatus.FINAL_STATUSES or (disposition is not None and disposition.sets_dnd)
+    label = disposition.name if disposition is not None else "call"
+
+    # Follow-ups this call has dealt with — those scheduled by hand as well as
+    # the automatic ones, which used to be the only kind ever closed, so a
+    # lead called back and marked Lost stayed "overdue". A closed lead owes
+    # nothing; a lead reached, or given an outcome, has had the follow-ups
+    # that were due by the time of the call done.
+    from apps.leads.followup_rules import settle_followups
+
+    if closes:
+        settle_followups(lead, everything=True, note=f"Lead closed after call: {label}.")
+    elif call.is_connected or disposition is not None:
+        settle_followups(lead, note=f"Done — called ({label}).", at=call.started_at)
+
     if disposition is None and followup_at is None:
         return
     assignee = lead.assigned_to_id or call.agent_id  # the lead's agent, not necessarily the caller
-    closes = (status or lead.status) in LeadStatus.FINAL_STATUSES or (disposition is not None and disposition.sets_dnd)
     retry_hours = disposition.auto_followup_hours if disposition is not None else None
-    label = disposition.name if disposition is not None else "call"
     if closes or call.is_connected or retry_hours or followup_at:
         _replace_auto_followups(lead, f"Replaced after call outcome: {label}")
     if not closes and retry_hours and not followup_at:

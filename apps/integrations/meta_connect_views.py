@@ -12,7 +12,7 @@ Tenant API (admins), under /api/v1/integrations/meta/connect/:
   POST   connect/pages/<page_id>/disconnect/
   POST   connect/pages/<page_id>/refresh-forms/
   PATCH  connect/pages/<page_id>/       {auto_add_new_forms}
-  PATCH  connect/forms/<form_id>/       {enabled, assign_mode, assign_agent, assign_team}
+  PATCH  connect/forms/<form_id>/       {enabled, assign_mode, assign_agent, assign_team, campaign}
 
 Public domain (no tenant in the host):
   GET      /api/v1/public/meta/oauth/callback/   Facebook sends the admin back here
@@ -58,6 +58,8 @@ def _form_json(form) -> dict:
         "assign_agent_name": form.assign_agent.name if form.assign_agent_id else None,
         "assign_team": form.assign_team_id,
         "assign_team_name": form.assign_team.name if form.assign_team_id else None,
+        "campaign": form.campaign_id,
+        "campaign_name": form.campaign.name if form.campaign_id else None,
         "leads_received": form.leads_received,
         "last_lead_at": form.last_lead_at,
     }
@@ -79,7 +81,7 @@ def _page_json(page) -> dict:
         "last_polled_at": page.last_polled_at,
         "last_error": page.last_error,
         "forms": [
-            _form_json(f) for f in page.forms.select_related("assign_agent", "assign_team")
+            _form_json(f) for f in page.forms.select_related("assign_agent", "assign_team", "campaign")
             .order_by("-enabled", "name")
         ] if page.connected else [],
     }
@@ -219,6 +221,18 @@ class MetaConnectFormView(APIView):
             team_id = data["assign_team"]
             form.assign_team = Team.objects.filter(pk=team_id, is_active=True).first() if team_id else None
             form.rr_cursor = -1
+        if "campaign" in data:
+            from apps.leads.models import Campaign
+
+            campaign_id = data["campaign"]
+            if campaign_id:
+                form.campaign = Campaign.objects.filter(pk=campaign_id, is_active=True).first()
+                if form.campaign is None:
+                    return Response({"error": "validation_error",
+                                     "message": "That campaign was not found or is archived."},
+                                    status=status.HTTP_400_BAD_REQUEST)
+            else:
+                form.campaign = None
         if form.assign_mode == MetaLeadForm.ASSIGN_AGENT and form.assign_agent is None:
             return Response({"error": "validation_error", "message": "Pick the agent who gets this form's leads."},
                             status=status.HTTP_400_BAD_REQUEST)

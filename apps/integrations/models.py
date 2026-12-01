@@ -312,6 +312,11 @@ class MetaLeadForm(TimeStampedModel):
     )
     # Round robin position within the team (index of the last agent given one).
     rr_cursor = models.IntegerField(default=-1)
+    # The CRM campaign this form's leads are put in. With the usual rules, a
+    # campaign that shares leads among its members decides who gets each one.
+    campaign = models.ForeignKey(
+        "leads.Campaign", on_delete=models.SET_NULL, null=True, blank=True, related_name="meta_forms",
+    )
 
     leads_received = models.PositiveIntegerField(default=0)
     last_lead_at = models.DateTimeField(null=True, blank=True)

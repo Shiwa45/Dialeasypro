@@ -197,6 +197,7 @@ def process_lead_import(self, schema_name: str, import_job_id: str):
                 "assigned_to": job.default_assigned_to,
                 "import_job": job,
                 "batch": batch,
+                "campaign_id": job.campaign_id,
             }
             # Budget: "1.2 Cr", "50L", "20 lakh" as well as plain numbers.
             # One that cannot be read no longer vanishes silently — the lead
@@ -628,6 +629,9 @@ def _update_lead_from_row(lead: "Lead", row: dict, job: "LeadImportJob"):
     if row.get("requirement") and not lead.requirement:
         lead.requirement = row["requirement"].strip()
         update_fields.append("requirement")
+    if job.campaign_id and not lead.campaign_id:
+        lead.campaign_id = job.campaign_id
+        update_fields.append("campaign")
     if update_fields:
         lead.save(update_fields=update_fields)
 

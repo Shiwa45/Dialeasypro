@@ -188,6 +188,15 @@ class Lead(SoftDeleteModel, TimeStampedModel):
         related_name="leads",
         db_index=True,
     )
+    # The sales campaign the lead is worked under (see Campaign). Not the ad
+    # campaign it came from — that is campaign_name, filled by Meta/Google.
+    campaign = models.ForeignKey(
+        "Campaign",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="leads",
+        db_index=True,
+    )
 
     # ---- Tags ---------------------------------------------
     tags = models.JSONField(
@@ -404,6 +413,11 @@ class Lead(SoftDeleteModel, TimeStampedModel):
             performed_by=agent,
             meta={"old_status": old_status, "new_status": new_status},
         )
+        if new_status != old_status:
+            # Follow-ups the agent has now dealt with stop showing as overdue.
+            from apps.leads.followup_rules import settle_after_status_change
+
+            settle_after_status_change(self, new_status, by_person=agent is not None)
 
     def log_contact(self, contact_type: str = "call"):
         """Record that the lead was contacted."""
@@ -1124,6 +1138,77 @@ class LeadBatch(TimeStampedModel):
             self.save(update_fields=["status", "closed_at", "updated_at"])
 
 
+# ============================================================
+# Campaign
+# ============================================================
+
+class Campaign(TimeStampedModel):
+    """
+    A sales campaign: a named stream of leads and the agents who work it
+    ("Home loans — Pune", "Diwali offer"), as in NeoDove and other calling CRMs.
+
+    A lead belongs to at most one campaign; an agent can be a member of any
+    number. Leads arrive in a campaign from a Facebook form mapped to it, a
+    file imported into it, the new-lead form, or by being moved there.
+
+    With `auto_assign` on, a new lead that arrives in the campaign without an
+    owner goes to the next member in turn (round robin, cursor kept on this
+    row under a lock so two leads arriving together go to two people).
+    """
+
+    name = models.CharField(max_length=150)
+    description = models.TextField(blank=True, default="")
+    color = models.CharField(max_length=7, default="#6366F1", help_text="Hex colour for its chip.")
+    is_active = models.BooleanField(
+        default=True, db_index=True,
+        help_text="Archived campaigns keep their leads but take no new ones.",
+    )
+    members = models.ManyToManyField(
+        "authentication.Agent", blank=True, related_name="lead_campaigns",
+        help_text="Agents who work this campaign. An agent can be in several.",
+    )
+    auto_assign = models.BooleanField(
+        default=True,
+        help_text="Share new unassigned leads among the members in turn.",
+    )
+    rr_cursor = models.IntegerField(default=-1)
+    created_by = models.ForeignKey(
+        "authentication.Agent", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="created_lead_campaigns",
+    )
+
+    class Meta:
+        verbose_name = "Campaign"
+        verbose_name_plural = "Campaigns"
+        ordering = ["-is_active", "name"]
+
+    def __str__(self):
+        return self.name
+
+    def next_member(self):
+        """
+        The member whose turn it is, or None (auto-assign off, no active
+        members). Advances the turn.
+        """
+        from django.db import transaction
+
+        from apps.authentication.models import Agent
+
+        if not self.auto_assign:
+            return None
+        with transaction.atomic():
+            locked = type(self).objects.select_for_update().get(pk=self.pk)
+            members = list(
+                Agent.objects.filter(lead_campaigns=locked, is_active=True).order_by("pk")
+            )
+            if not members:
+                return None
+            nxt = (locked.rr_cursor + 1) % len(members)
+            type(self).objects.filter(pk=locked.pk).update(rr_cursor=nxt)
+            self.rr_cursor = nxt
+            return members[nxt]
+
+
 class LeadImportJob(TimeStampedUUIDModel):
     """
     Tracks a CSV/Excel import operation.
@@ -1180,6 +1265,10 @@ class LeadImportJob(TimeStampedUUIDModel):
     batch_name = models.CharField(
         max_length=150, blank=True, default="",
         help_text="Label for this import's batch. Blank → 'Batch <n>'.",
+    )
+    # Every lead this file creates is put in this campaign.
+    campaign = models.ForeignKey(
+        "Campaign", on_delete=models.SET_NULL, null=True, blank=True, related_name="import_jobs",
     )
     auto_assign = models.BooleanField(
         default=False,

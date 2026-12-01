@@ -213,6 +213,8 @@ class LeadListSerializer(serializers.ModelSerializer):
     phone = serializers.SerializerMethodField()
     batch_label = serializers.SerializerMethodField()
     batch_number = serializers.IntegerField(source="batch.number", read_only=True, default=None)
+    campaign_title = serializers.CharField(source="campaign.name", read_only=True, default=None)
+    campaign_color = serializers.CharField(source="campaign.color", read_only=True, default=None)
     last_disposition_name = serializers.CharField(source="last_disposition.name", read_only=True, default=None)
     last_disposition_category = serializers.CharField(
         source="last_disposition.category", read_only=True, default=None,
@@ -234,6 +236,7 @@ class LeadListSerializer(serializers.ModelSerializer):
             "last_contacted_at", "contact_count",
             "deal_value", "pipeline_stage",
             "campaign_name", "ad_name",
+            "campaign", "campaign_title", "campaign_color",
             "batch", "batch_number", "batch_label",
             "tags", "is_dnd", "created_at",
             "last_disposition", "last_disposition_name", "last_disposition_category",
@@ -291,6 +294,8 @@ class LeadDetailSerializer(serializers.ModelSerializer):
     followup_overdue = serializers.BooleanField(read_only=True)
     days_since_last_contact = serializers.IntegerField(read_only=True)
     whatsapp_attribution = serializers.SerializerMethodField()
+    campaign_title = serializers.CharField(source="campaign.name", read_only=True, default=None)
+    campaign_color = serializers.CharField(source="campaign.color", read_only=True, default=None)
     last_disposition_name = serializers.CharField(source="last_disposition.name", read_only=True, default=None)
     last_disposition_category = serializers.CharField(
         source="last_disposition.category", read_only=True, default=None,
@@ -306,6 +311,7 @@ class LeadDetailSerializer(serializers.ModelSerializer):
             "assigned_to", "assigned_to_name", "assigned_at",
             "budget", "requirement", "deal_value", "expected_close_date",
             "campaign_name", "ad_name", "whatsapp_attribution",
+            "campaign", "campaign_title", "campaign_color",
             "pipeline_stage", "next_followup_at", "followup_overdue",
             "last_contacted_at", "days_since_last_contact", "contact_count",
             "is_dnd", "tags",
@@ -396,12 +402,17 @@ class LeadCreateSerializer(serializers.ModelSerializer):
             # form, so an expected deal size typed at creation was accepted by
             # the API and silently never stored.
             "assigned_to", "budget", "deal_value", "requirement",
-            "tags", "custom_fields",
+            "tags", "custom_fields", "campaign",
         ]
+
+    def validate_campaign(self, value):
+        if value is not None and not value.is_active:
+            raise serializers.ValidationError("This campaign is archived.")
+        return value
 
     def to_internal_value(self, data):
         data = data.copy() if hasattr(data, "copy") else dict(data)
-        for field in ["budget", "deal_value", "assigned_to", "email", "expected_close_date", "alternate_phone", "city", "state", "pincode"]:
+        for field in ["budget", "deal_value", "assigned_to", "campaign", "email", "expected_close_date", "alternate_phone", "city", "state", "pincode"]:
             if field in data and (data[field] == "" or data[field] is None):
                 data[field] = None
         return super().to_internal_value(data)
@@ -481,7 +492,7 @@ class LeadUpdateSerializer(serializers.ModelSerializer):
             "source", "status", "priority", "score", "is_dnd",
             "assigned_to", "budget", "requirement",
             "deal_value", "expected_close_date",
-            "pipeline_stage", "tags", "custom_fields",
+            "pipeline_stage", "tags", "custom_fields", "campaign",
         ]
         # Computed by the scoring task (tasks.py); a hand-set value would be
         # overwritten on the next run and misleads in the meantime.
@@ -504,6 +515,18 @@ class LeadUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Only a manager or admin can reassign a lead.")
         if value is not None and not value.is_active:
             raise serializers.ValidationError(f"{value.name} is deactivated and cannot take leads.")
+        return value
+
+    def validate_campaign(self, value):
+        """Moving a lead between campaigns is a manager's call, as reassigning is."""
+        if self.instance is not None and value == self.instance.campaign:
+            return value
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        if actor is not None and actor.role not in (AgentRole.ADMIN, AgentRole.MANAGER):
+            raise serializers.ValidationError("Only a manager or admin can move a lead to another campaign.")
+        if value is not None and not value.is_active:
+            raise serializers.ValidationError("This campaign is archived.")
         return value
 
     def validate_phone(self, value):
@@ -566,6 +589,9 @@ class LeadDistributeSerializer(serializers.Serializer):
     batch_ids = serializers.ListField(
         child=serializers.IntegerField(), required=False, default=list, max_length=100,
     )
+    campaign_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, default=list, max_length=100,
+    )
     method = serializers.CharField(default="round_robin")
     max_per_agent = serializers.IntegerField(
         required=False, allow_null=True, min_value=1, max_value=100000, default=None,
@@ -614,6 +640,7 @@ class LeadImportJobSerializer(serializers.ModelSerializer):
             "failed_rows", "duplicate_rows", "progress_percent",
             "duplicate_action", "created_at", "completed_at",
             "batch_name", "batch_id", "batch_number", "batch_label",
+            "campaign",
             "auto_assign", "assign_method", "assign_to_agents",
             "assign_max_per_agent", "assignment_result",
         ]

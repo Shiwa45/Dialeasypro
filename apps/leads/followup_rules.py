@@ -129,6 +129,70 @@ def retire_notifications(followup_ids) -> None:
 
 
 # ============================================================
+# Settling follow-ups once the lead has been dealt with
+# ============================================================
+#
+# A follow-up is a reminder to deal with a lead. Before this, only the
+# AUTOMATIC follow-ups (booked by a call outcome) were ever closed by later
+# work on the lead: one scheduled by hand stayed open until someone ticked it
+# "done" — so an agent who rang the lead, spoke to them and marked it Lost
+# still saw it under Overdue, and so did their manager, for ever.
+#
+# Now:
+#   * the lead is closed (Lost, Won, Not interested, Invalid, Duplicate)
+#     → every open follow-up on it is done;
+#   * the agent reached the lead, saved a call outcome, or changed its status
+#     by hand → the follow-ups that were already due are done (a later one,
+#     e.g. "call again next Monday", stays).
+
+# A follow-up due in the next few minutes counts as due: the agent who calls
+# at 10:55 for an 11:00 follow-up has done it.
+DUE_GRACE_MINUTES = 15
+
+
+def settle_followups(lead, *, everything: bool = False, note: str = "", at=None) -> int:
+    """
+    Mark the lead's open follow-ups done — all of them, or only those due by
+    `at` (default now; a call passes its own start time, so a call log the
+    phone uploads a day late does not tick off today's follow-ups). Retires
+    their reminders and refreshes Lead.next_followup_at, which is what the
+    Overdue filter, badge and counts read. Returns how many closed.
+    """
+    from datetime import timedelta
+
+    from apps.leads.models import FollowUp
+
+    open_fus = FollowUp.objects.filter(lead_id=lead.pk, is_completed=False)
+    if not everything:
+        when = min(at or timezone.now(), timezone.now())
+        open_fus = open_fus.filter(scheduled_at__lte=when + timedelta(minutes=DUE_GRACE_MINUTES))
+    ids = list(open_fus.values_list("pk", flat=True))
+    if ids:
+        FollowUp.objects.filter(pk__in=ids).update(
+            is_completed=True, completed_at=timezone.now(), completion_notes=note[:500],
+        )
+        retire_notifications(ids)
+    lead.refresh_next_followup()
+    return len(ids)
+
+
+def settle_after_status_change(lead, new_status: str, *, by_person: bool) -> int:
+    """
+    The lead's status changed. Closing it settles every follow-up; any other
+    change made by a person settles the ones already due. A workflow moving a
+    lead along by itself settles nothing unless it closes the lead.
+    """
+    from apps.core.constants import LeadStatus
+
+    label = dict(LeadStatus.CHOICES).get(new_status, new_status)
+    if new_status in LeadStatus.FINAL_STATUSES:
+        return settle_followups(lead, everything=True, note=f"Lead closed: {label}.")
+    if by_person:
+        return settle_followups(lead, note=f"Done — status updated to {label}.")
+    return 0
+
+
+# ============================================================
 # Overdue and due today — one definition for every count and list
 # ============================================================
 #

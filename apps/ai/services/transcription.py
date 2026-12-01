@@ -17,6 +17,7 @@ from apps.ai.services.gemini import (
     INLINE_AUDIO_LIMIT,
     GeminiError,
     GeminiUnavailable,
+    generation_config,
     get_client,
     raise_if_blocked,
     transcribe_model_name,
@@ -125,13 +126,39 @@ def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE, config=None) ->
 
     Returns {"text": str, "language": str, "provider": str}.
     Raises TranscriptionUnavailable when unconfigured, NoSpeech / AudioError
-    for a recording that can't be transcribed, TranscriptionError otherwise.
+    for a recording that can't be transcribed, ProviderBusy when every
+    provider with a key is overloaded, TranscriptionError otherwise.
+
+    When the chosen provider is busy ("503 — high demand"), the recording is
+    tried on every other provider that has a key before giving up.
     """
     from apps.ai.services import providers
 
     cfg = config or providers.current_config()
     if not cfg.transcription_ready:
         raise GeminiUnavailable(cfg.missing_key_message(cfg.transcription_provider))
+
+    chain = providers.fallback_chain(cfg, "transcription")
+    last_busy = None
+    for index, provider in enumerate(chain):
+        try:
+            return _transcribe_once(recording, language,
+                                    providers.with_provider(cfg, "transcription", provider))
+        except GeminiUnavailable:
+            if index == 0:
+                raise
+            continue  # a fallback whose key was rejected: skip it
+        except Exception as exc:  # noqa: BLE001 — sorted below
+            if not providers.is_busy(exc):
+                raise
+            logger.warning("[ai] %s busy for transcription: %s", provider, exc)
+            last_busy = provider
+    raise providers.ProviderBusy(providers.busy_message(last_busy or cfg.transcription_provider))
+
+
+def _transcribe_once(recording, language: str, cfg) -> dict:
+    """One attempt with cfg.transcription_provider."""
+    from apps.ai.services import providers
 
     if recording.duration_seconds and recording.duration_seconds > MAX_RECORDING_SECONDS:
         raise audio.AudioError(
@@ -156,7 +183,9 @@ def transcribe(recording, language: str = DEFAULT_CALL_LANGUAGE, config=None) ->
     model = transcribe_model_name(cfg.gemini_transcribe_model, cfg.gemini_model)
     try:
         try:
-            response = client.models.generate_content(model=model, contents=[part, prompt(language)])
+            response = client.models.generate_content(
+                model=model, contents=[part, prompt(language)], config=generation_config(model),
+            )
         except GeminiError:
             raise
         except Exception as exc:  # SDK / transport errors — retryable

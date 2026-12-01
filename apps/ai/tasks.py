@@ -63,6 +63,32 @@ def _mark_insight(call_id, status: str, error: str = "") -> None:
     insight.save(update_fields=["status", "error", "updated_at"])
 
 
+# When the AI service is overloaded ("503 — high demand"), try again soon
+# rather than marking the call failed: these spikes usually pass in minutes.
+BUSY_RETRY_DELAYS = (60, 180, 600, 1800)
+
+
+def _busy_retry(task, call_id, exc):
+    """
+    Schedule the next try for a busy provider, keeping the call "summarising".
+    Returns the retry exception to raise, or None when out of tries (the call
+    is then marked failed with a plain explanation).
+    """
+    from apps.ai.services.providers import busy_message
+
+    attempt = task.request.retries
+    reason = str(exc) if "busy" in str(exc).lower() else busy_message("gemini")
+    if attempt < len(BUSY_RETRY_DELAYS):
+        wait = BUSY_RETRY_DELAYS[attempt]
+        _mark_insight(call_id, InsightStatus.PROCESSING,
+                      f"{reason} Trying again automatically in about {max(1, wait // 60)} min.")
+        return task.retry(exc=exc, countdown=wait, max_retries=len(BUSY_RETRY_DELAYS))
+    _mark_insight(call_id, InsightStatus.FAILED,
+                  f"{reason} It didn't answer after several tries — press Try again in a few "
+                  "minutes. (A second AI provider in the super admin avoids this.)")
+    return None
+
+
 @shared_task(base=TenantAwareTask, bind=True, max_retries=3, default_retry_delay=300)
 def transcribe_call(self, schema_name, call_id, force=False):
     """Transcribe one call's recording, then hand off to analysis."""
@@ -116,6 +142,17 @@ def transcribe_call(self, schema_name, call_id, force=False):
         logger.info("[ai] call %s not transcribable: %s", call_id, exc)
         return {"skipped": "not_transcribable", "reason": str(exc)[:200]}
     except Exception as exc:
+        from apps.ai.services.providers import is_busy
+
+        if is_busy(exc):
+            recording.transcript_status = TranscriptStatus.PENDING
+            recording.save(update_fields=["transcript_status"])
+            logger.warning("[ai] transcription busy for call %s (try %s): %s",
+                           call_id, self.request.retries + 1, exc)
+            retry = _busy_retry(self, call_id, exc)
+            if retry is not None:
+                raise retry
+            return {"failed": "provider_busy"}
         recording.transcript_status = TranscriptStatus.FAILED
         recording.transcript_error = str(exc)[:500]
         recording.save(update_fields=["transcript_status", "transcript_error"])
@@ -143,6 +180,7 @@ def analyse_call(self, schema_name, call_id):
     """Summarise an existing transcript with the tenant's summary provider."""
     from apps.ai.models import CallInsight
     from apps.ai.services import insights
+    from apps.ai.services.providers import ProviderBusy
     from apps.calls.models import CallDisposition, CallLog
     from apps.core.constants import FeatureKey
 
@@ -199,6 +237,12 @@ def analyse_call(self, schema_name, call_id):
         insight.save(update_fields=["status", "error"])
         logger.warning("[ai] insights unavailable for %s: %s", call_id, exc)
         return {"skipped": "no_api_key_configured"}
+    except ProviderBusy as exc:
+        logger.warning("[ai] summary busy for call %s (try %s): %s", call_id, self.request.retries + 1, exc)
+        retry = _busy_retry(self, call_id, exc)
+        if retry is not None:
+            raise retry
+        return {"failed": "provider_busy"}
     except insights.InsightRequestFailed as exc:
         insight.status = InsightStatus.FAILED
         insight.error = str(exc)[:500]

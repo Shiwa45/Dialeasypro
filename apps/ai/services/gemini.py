@@ -26,7 +26,9 @@ DEFAULT_MODEL = "gemini-3.8-flash"
 # The Gemini file API is required past this size; below it, audio rides inline
 # in the request. Gemini's own inline ceiling is 20 MB for the whole request,
 # so leave headroom for the prompt.
-INLINE_AUDIO_LIMIT = 18 * 1024 * 1024
+# Inline audio is base64-encoded in the request, which grows it by a third,
+# and the whole request must stay under 20 MB — so 14 MB of audio at most.
+INLINE_AUDIO_LIMIT = 14 * 1024 * 1024
 
 # Container/codec → the MIME type Gemini accepts.
 # Deliberately absent: amr and 3gp. Some Android OEM call recorders still emit
@@ -89,6 +91,40 @@ def transcribe_model_name(override: str = "", summary_override: str = "") -> str
         or getattr(settings, "GEMINI_TRANSCRIBE_MODEL", "")
         or model_name(summary_override)
     )
+
+
+def is_gemini3(model: str) -> bool:
+    """Gemini 3 and later (3.x, 4.x): they think, and dislike low temperatures."""
+    import re
+
+    return bool(re.match(r"^(models/)?gemini-([3-9]|\d{2,})", model or ""))
+
+
+def generation_config(model: str, **kwargs):
+    """
+    GenerateContentConfig tuned for the model generation in use.
+
+    Google's guidance for Gemini 3 (ai.google.dev/gemini-api/docs/gemini-3):
+      * keep temperature at its default of 1.0 — lower values "may lead to
+        unexpected behavior, such as looping or degraded performance"; we
+        used 0.2, so a low temperature is now sent only to older models;
+      * thinking defaults to "high", which is slow and spends tokens on a job
+        that needs none: transcribing and summarising a call run at "low".
+    A thinking setting the installed SDK or the model doesn't know is left
+    out rather than failing the request.
+    """
+    from google.genai import types
+
+    temperature = kwargs.pop("temperature", None)
+    if is_gemini3(model):
+        if "transcribe" not in model:
+            try:
+                kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+            except Exception:  # noqa: BLE001 — an SDK too old for thinking_level
+                pass
+    elif temperature is not None:
+        kwargs["temperature"] = temperature
+    return types.GenerateContentConfig(**kwargs)
 
 
 def mime_for(fmt: str) -> str:

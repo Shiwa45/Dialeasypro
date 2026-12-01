@@ -55,7 +55,7 @@ razorpay==1.4.2
 
 # --------------- AI Suite (transcription + insights) --------
 # Gemini reads call audio natively, so one SDK covers both stages.
-google-genai>=1.0.0,<2.0.0
+google-genai>=1.75.0,<2.0.0
 pydantic>=2.7,<3.0
 
 # --------------- HTTP Clients -------------------------------

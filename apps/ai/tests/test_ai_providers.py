@@ -205,3 +205,109 @@ def test_summary_without_a_key_is_unavailable():
     cfg = providers.AIConfig(summary_provider="groq", keys={})
     with pytest.raises(insights.InsightUnavailable):
         insights.analyse(TRANSCRIPT, disposition_slugs=[], meta={}, config=cfg)
+
+
+# ============================================================
+# Busy providers ("503 UNAVAILABLE — high demand")
+# ============================================================
+
+GEMINI_503 = ("Gemini request failed: 503 UNAVAILABLE. {'error': {'code': 503, 'message': "
+              "'This model is currently experiencing high demand.', 'status': 'UNAVAILABLE'}}")
+
+
+def test_busy_errors_are_recognised():
+    from apps.ai.services.gemini import GeminiError
+
+    assert providers.is_busy(GeminiError(GEMINI_503))
+    assert providers.is_busy(providers.ProviderBusy("x"))
+    assert not providers.is_busy(GeminiError("Gemini blocked the prompt: SAFETY"))
+    assert not providers.is_busy(providers.ProviderUnavailable("Service unavailable: no key"))
+    with patch("apps.ai.services.providers.requests.request", return_value=_resp(503, text="overloaded")):
+        with pytest.raises(providers.ProviderBusy):
+            providers.transcribe_audio(_cfg("groq"), b"mp3", "audio/mp3", "hi")
+
+
+def test_a_busy_provider_falls_back_to_another_with_a_key():
+    cfg = providers.AIConfig(transcription_provider="gemini", keys={"gemini": "G", "groq": "Q"})
+    assert providers.fallback_chain(cfg, "transcription") == ["gemini", "groq"]
+    rec = MagicMock(duration_seconds=60)
+    from apps.ai.services.gemini import GeminiError
+
+    def once(recording, language, c):
+        if c.transcription_provider == "gemini":
+            raise GeminiError(GEMINI_503)
+        return {"text": "Agent: hello", "language": language, "provider": "groq:whisper"}
+
+    with patch("apps.ai.services.transcription._transcribe_once", side_effect=once):
+        out = transcription.transcribe(rec, language="hi", config=cfg)
+    assert out["provider"] == "groq:whisper"
+
+
+def test_when_every_provider_is_busy_it_says_so():
+    cfg = providers.AIConfig(transcription_provider="gemini", keys={"gemini": "G"})
+    from apps.ai.services.gemini import GeminiError
+
+    with patch("apps.ai.services.transcription._transcribe_once", side_effect=GeminiError(GEMINI_503)):
+        with pytest.raises(providers.ProviderBusy, match="busy"):
+            transcription.transcribe(MagicMock(duration_seconds=60), language="hi", config=cfg)
+
+
+def test_summary_falls_back_too():
+    cfg = providers.AIConfig(summary_provider="gemini", keys={"gemini": "G", "groq": "Q"})
+
+    def once(transcript, **kw):
+        if kw["config"].summary_provider == "gemini":
+            raise insights.InsightRequestFailed(GEMINI_503)
+        return {"summary": "ok"}
+
+    with patch("apps.ai.services.insights._analyse_once", side_effect=once):
+        assert insights.analyse(TRANSCRIPT, disposition_slugs=[], meta={}, config=cfg) == {"summary": "ok"}
+
+
+def test_a_busy_task_retries_soon_and_stays_summarising():
+    from apps.ai import tasks
+    from apps.ai.constants import InsightStatus
+    from apps.ai.models import CallInsight
+    from apps.authentication.models import Agent
+    from apps.calls.models import CallLog, CallRecording
+
+    agent = Agent.objects.create_agent(email="b@b.l", name="B", password="Pw@12345678")
+    call = CallLog.objects.create(agent=agent, phone_number="+919812300001", is_connected=True,
+                                  duration_seconds=40)
+    CallRecording.objects.create(call=call, cloud_url="https://res.cloudinary.com/d/video/upload/v1/x.mp3",
+                                 format="mp3", duration_seconds=40)
+    task = MagicMock()
+    task.request.retries = 0
+    task.retry.side_effect = lambda **kw: RuntimeError(f"retry in {kw['countdown']}")
+
+    err = tasks._busy_retry(task, call.pk, providers.ProviderBusy(providers.busy_message("gemini")))
+    assert str(err) == "retry in 60"
+    insight = CallInsight.objects.get(call=call)
+    assert insight.status == InsightStatus.PROCESSING
+    assert "busy" in insight.error and "Trying again automatically in about 1 min" in insight.error
+
+    task.request.retries = len(tasks.BUSY_RETRY_DELAYS)
+    assert tasks._busy_retry(task, call.pk, providers.ProviderBusy("Google Gemini is very busy.")) is None
+    insight.refresh_from_db()
+    assert insight.status == InsightStatus.FAILED and "Try again" in insight.error
+
+
+# ============================================================
+# Gemini 3 request settings (ai.google.dev/gemini-api/docs/gemini-3)
+# ============================================================
+
+def test_gemini3_gets_low_thinking_and_its_default_temperature():
+    from apps.ai.services.gemini import generation_config, is_gemini3
+
+    assert is_gemini3("gemini-3.8-flash") and is_gemini3("gemini-3.5-flash-lite")
+    assert is_gemini3("gemini-4-argon") and not is_gemini3("gemini-2.5-flash")
+
+    cfg = generation_config("gemini-3.8-flash", temperature=0.2, response_mime_type="application/json")
+    assert cfg.temperature is None
+    assert cfg.thinking_config is not None and str(cfg.thinking_config.thinking_level).lower().endswith("low")
+
+    old = generation_config("gemini-2.5-flash", temperature=0.2)
+    assert old.temperature == 0.2 and old.thinking_config is None
+
+    # The dedicated speech-to-text model gets no thinking setting.
+    assert generation_config("gemini-3.5-transcribe").thinking_config is None

@@ -22,6 +22,7 @@ from apps.ai.constants import (
 from apps.ai.services.gemini import (
     GeminiError,
     GeminiUnavailable,
+    generation_config,
     get_client,
     model_name,
     raise_if_blocked,
@@ -125,14 +126,43 @@ def _user_prompt(transcript: str, *, disposition_slugs: list[str], meta: dict) -
 def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict,
             language: str = DEFAULT_CALL_LANGUAGE, config=None) -> dict:
     """
+    Summarise one transcript with the tenant's summary provider.
+
+    When that provider is busy ("503 — high demand"), the transcript is tried
+    on the other provider if it has a key. Raises providers.ProviderBusy when
+    every one is busy.
+    """
+    from apps.ai.services import providers
+
+    cfg = config or providers.current_config()
+    chain = providers.fallback_chain(cfg, "summary")
+    last_busy = None
+    for index, provider in enumerate(chain):
+        try:
+            return _analyse_once(transcript, disposition_slugs=disposition_slugs, meta=meta,
+                                 language=language,
+                                 config=providers.with_provider(cfg, "summary", provider))
+        except InsightUnavailable:
+            if index == 0:
+                raise
+            continue
+        except Exception as exc:  # noqa: BLE001 — sorted below
+            if isinstance(exc, TranscriptTooShort) or not providers.is_busy(exc):
+                raise
+            logger.warning("[ai] %s busy for summary: %s", provider, exc)
+            last_busy = provider
+    raise providers.ProviderBusy(providers.busy_message(last_busy or cfg.summary_provider))
+
+
+def _analyse_once(transcript: str, *, disposition_slugs: list[str], meta: dict,
+                  language: str = DEFAULT_CALL_LANGUAGE, config=None) -> dict:
+    """
     Run one transcript through Gemini.
 
     Returns a dict of InsightSchema fields plus `model`, `input_tokens` and
     `output_tokens`. `suggested_disposition` is guaranteed to be either the
     empty string or a member of `disposition_slugs`.
     """
-    from google.genai import types
-
     transcript = (transcript or "").strip()
     if len(transcript) < MIN_TRANSCRIPT_CHARS:
         raise TranscriptTooShort(
@@ -162,11 +192,12 @@ def analyse(transcript: str, *, disposition_slugs: list[str], meta: dict,
         response = client.models.generate_content(
             model=model,
             contents=_user_prompt(transcript, disposition_slugs=disposition_slugs, meta=meta),
-            config=types.GenerateContentConfig(
+            config=generation_config(
+                model,
                 system_instruction=system_prompt(language),
                 response_mime_type="application/json",
                 response_schema=InsightSchema,
-                # Analysis, not copywriting: we want the same read twice.
+                # Older models only: Gemini 3 wants its default temperature.
                 temperature=0.2,
             ),
         )

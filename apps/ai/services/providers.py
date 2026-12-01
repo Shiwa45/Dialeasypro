@@ -16,6 +16,7 @@ configured before this page existed keeps working.
 The non-Gemini clients use plain HTTP (requests) rather than vendor SDKs:
 three more SDKs in the image for a handful of endpoints wasn't worth it.
 """
+import dataclasses
 import json
 import logging
 import time
@@ -58,6 +59,54 @@ class ProviderError(GeminiError):
 
 class PermanentProviderError(GeminiError):
     """The provider refused this input; retrying won't help."""
+
+
+class ProviderBusy(ProviderError):
+    """
+    The service is overloaded or rate-limiting us ("503 UNAVAILABLE — high
+    demand", "429 RESOURCE_EXHAUSTED"). Nothing is wrong with the call or the
+    key: try another provider now, or this one again in a minute or two.
+    """
+
+
+_BUSY_MARKERS = (
+    "503", "502", "504", "429", "unavailable", "overloaded", "high demand",
+    "resource_exhausted", "rate limit", "too many requests", "try again later",
+)
+
+
+def is_busy(exc: BaseException) -> bool:
+    """Whether a failure is the service being busy (worth a quick retry elsewhere)."""
+    if isinstance(exc, ProviderBusy):
+        return True
+    if isinstance(exc, (GeminiUnavailable, PermanentProviderError)):
+        return False
+    text = str(exc).lower()
+    return any(marker in text for marker in _BUSY_MARKERS)
+
+
+def busy_message(provider: str) -> str:
+    return (f"{PROVIDER_LABELS.get(provider, provider)} is very busy right now "
+            "(too much demand worldwide).")
+
+
+# Cheapest first: when the chosen provider is busy, the call is tried on any
+# other provider that has a key.
+_FALLBACK_ORDER = {
+    "transcription": ("groq", "gemini", "deepgram", "sarvam"),
+    "summary": ("groq", "gemini"),
+}
+
+
+def fallback_chain(cfg: "AIConfig", job: str) -> list[str]:
+    """The chosen provider, then every other one with a key, for `job`."""
+    primary = cfg.transcription_provider if job == "transcription" else cfg.summary_provider
+    return [primary] + [p for p in _FALLBACK_ORDER[job] if p != primary and cfg.key(p)]
+
+
+def with_provider(cfg: "AIConfig", job: str, provider: str) -> "AIConfig":
+    field_name = "transcription_provider" if job == "transcription" else "summary_provider"
+    return dataclasses.replace(cfg, **{field_name: provider})
 
 
 @dataclass
@@ -159,6 +208,8 @@ def _check(response, provider: str):
             f"{PROVIDER_LABELS[provider]} rejected the API key (HTTP {response.status_code}). "
             "Check it in the super admin under System → AI Providers."
         )
+    if response.status_code in (429, 502, 503, 504):
+        raise ProviderBusy(f"{busy_message(provider)} (HTTP {response.status_code})")
     if response.status_code >= 400:
         body = (response.text or "")[:300]
         if response.status_code in (400, 413, 415, 422):

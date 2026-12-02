@@ -337,15 +337,36 @@ class SendWhatsAppView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             return Response(NOT_CONNECTED, status=status.HTTP_400_BAD_REQUEST)
-        if template_id and serializer.validated_data.get("variables") is None:
+        variables = serializer.validated_data.get("variables")
+        if template_id and variables is None:
             missing = unmapped_placeholders(template)
             if missing:
                 return Response(
                     {"error": "template_variables_unmapped",
-                     "message": "This template's variables aren't mapped to lead fields yet: "
-                                + ", ".join("{{%d}}" % n for n in missing)},
+                     "message": "Fill in " + ", ".join("{{%d}}" % n for n in missing)
+                                + " — or map them to lead fields on the template."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+        elif template_id:
+            # Values typed by the agent win; one left blank falls back to the
+            # template's mapping. A template nobody mapped (one synced from
+            # Meta, say) can then still be sent by filling its variables in.
+            from apps.communications.whatsapp_ready import placeholder_numbers, template_values
+
+            numbers = placeholder_numbers(template.body_text)
+            mapped = template_values(template, lead)
+            merged = []
+            for i in range(1, (max(numbers) if numbers else 0) + 1):
+                typed = (variables[i - 1] if i - 1 < len(variables) else "").strip()
+                merged.append(typed or (mapped[i - 1] if i - 1 < len(mapped) else ""))
+            blank = [n for n in numbers if not merged[n - 1].strip()]
+            if blank:
+                return Response(
+                    {"error": "template_variables_missing",
+                     "message": "Fill in " + ", ".join("{{%d}}" % n for n in blank) + "."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            variables = merged
 
         send_single_whatsapp.apply_async(
             kwargs={
@@ -354,7 +375,7 @@ class SendWhatsAppView(APIView):
                 "message": serializer.validated_data.get("message", ""),
                 "template_id": template_id,
                 "sent_by_id": request.user.pk,
-                "variables": serializer.validated_data.get("variables"),
+                "variables": variables,
                 # The resolved sender, so the message goes out from the number
                 # the agent was shown even if the lead writes in meanwhile.
                 "account_id": sender.account.pk if sender.account is not None else None,

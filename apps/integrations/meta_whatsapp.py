@@ -755,7 +755,7 @@ def _update_lead_from_message(lead, message: InboundMessage, conversation, confi
     """
     from apps.leads.models import Lead, LeadActivity
 
-    updates = {"last_contacted_at": timezone.now()}
+    updates = {"last_contacted_at": timezone.now(), "updated_at": timezone.now()}
     reopened = False
 
     closed_statuses = {LeadStatus.LOST, LeadStatus.NOT_INTERESTED}

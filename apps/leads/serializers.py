@@ -240,7 +240,7 @@ class LeadListSerializer(serializers.ModelSerializer):
             "campaign_name", "ad_name",
             "campaign", "campaign_title", "campaign_color",
             "batch", "batch_number", "batch_label",
-            "tags", "is_dnd", "created_at",
+            "tags", "is_dnd", "created_at", "updated_at",
             "last_disposition", "last_disposition_name", "last_disposition_category",
             "last_call_connected", "last_dialed_at", "last_connected_at",
             "dial_attempts", "connected_calls",

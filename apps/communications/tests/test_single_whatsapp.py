@@ -87,3 +87,37 @@ def test_without_values_the_mapping_still_fills_them(agent, lead):
         send_single_whatsapp.run(connection.schema_name, lead.pk, "", template_id=template.pk)
 
     assert provider.send_template.call_args.kwargs["variables"] == ["Ravi", "Pune"]
+
+
+# ---- Templates nobody mapped (synced from Meta): the agent fills them in ----
+
+def _send_connected(agent, **data):
+    with patch("apps.communications.whatsapp_ready.mock_allowed", return_value=True):
+        return _send(agent, **data)
+
+
+def test_an_unmapped_template_needs_its_values(agent, lead):
+    template = _template()
+    response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk)
+    assert response.status_code == 400 and "{{1}}" in response.data["message"]
+    assert not queued.called
+
+
+def test_an_unmapped_template_is_sent_with_typed_values(agent, lead):
+    template = _template()
+    response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk,
+                                       variables=["Ravi", " Friday 11am "])
+    assert response.status_code == 200, response.data
+    assert queued.call_args.kwargs["kwargs"]["variables"] == ["Ravi", "Friday 11am"]
+
+
+def test_a_blank_value_falls_back_to_the_mapping(agent, lead):
+    template = _template(variable_mapping={"1": "name"})
+    response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk,
+                                       variables=["", "Friday"])
+    assert response.status_code == 200, response.data
+    assert queued.call_args.kwargs["kwargs"]["variables"] == ["Ravi", "Friday"]
+
+    response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk, variables=["", ""])
+    assert response.status_code == 400 and "{{2}}" in response.data["message"]
+    assert not queued.called

@@ -186,7 +186,7 @@ def apply(buckets: dict[int, list[int]], *, actor=None) -> dict[int, int]:
             continue
         for start in range(0, len(ids), 1000):
             Lead.objects.filter(pk__in=ids[start:start + 1000]).update(
-                assigned_to_id=agent_pk, assigned_at=now,
+                assigned_to_id=agent_pk, assigned_at=now, updated_at=now,
             )
         applied[agent_pk] = len(ids)
 

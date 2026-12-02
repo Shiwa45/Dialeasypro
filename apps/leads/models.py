@@ -286,7 +286,18 @@ class Lead(SoftDeleteModel, TimeStampedModel):
             self.priority = self.priority.lower()
         if self.source:
             self.source = self.source.lower()
+        # "Last updated" (the Leads table, and sorting by it): a save limited
+        # to some fields left updated_at as it was, so a status change, a call
+        # or a reassignment never counted. Only a queue checkout/release —
+        # nobody touching the lead — leaves it alone.
+        fields = kwargs.get("update_fields")
+        if fields is not None:
+            fields = set(fields)
+            if fields and not fields <= self.LOCK_FIELDS:
+                kwargs["update_fields"] = fields | {"updated_at"}
         super().save(*args, **kwargs)
+
+    LOCK_FIELDS = frozenset({"locked_by", "locked_at", "lock_expires_at", "locked_queue"})
 
     # ---- Properties ----------------------------------------
 
@@ -782,6 +793,13 @@ class LeadNote(TimeStampedModel):
 
     def __str__(self):
         return f"Note on {self.lead.name} by {self.agent.name if self.agent else 'system'}"
+
+    def save(self, *args, **kwargs):
+        new = self._state.adding
+        super().save(*args, **kwargs)
+        if new:
+            # A new note is work on the lead: it counts as its last update.
+            Lead.objects.filter(pk=self.lead_id).update(updated_at=self.created_at or timezone.now())
 
 
 # ============================================================

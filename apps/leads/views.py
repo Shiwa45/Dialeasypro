@@ -301,9 +301,11 @@ class LeadListCreateView(generics.ListCreateAPIView):
         allowed_orderings = [
             "created_at", "-created_at", "name", "-name",
             "next_followup_at", "-score", "score",
+            "updated_at", "-updated_at",
         ]
         if order_by in allowed_orderings:
-            qs = qs.order_by(order_by)
+            # id breaks ties, so a page boundary never repeats or skips a lead.
+            qs = qs.order_by(order_by, "-id" if order_by.startswith("-") else "id")
 
         return with_latest_note(qs)
 
@@ -327,7 +329,8 @@ class LeadListCreateView(generics.ListCreateAPIView):
             from apps.leads.campaigns import assign_from_campaign
 
             if not assign_from_campaign(lead, campaign, actor=agent):
-                Lead.objects.filter(pk=lead.pk).update(assigned_to=agent, assigned_at=timezone.now())
+                now = timezone.now()
+                Lead.objects.filter(pk=lead.pk).update(assigned_to=agent, assigned_at=now, updated_at=now)
                 lead.assigned_to = agent
 
         AuditLog.log(

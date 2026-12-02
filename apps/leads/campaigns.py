@@ -77,7 +77,8 @@ def assign_from_campaign(lead, campaign, *, actor=None) -> bool:
     member = campaign.next_member()
     if member is None:
         return False
-    Lead.objects.filter(pk=lead.pk).update(assigned_to=member, assigned_at=timezone.now())
+    now = timezone.now()
+    Lead.objects.filter(pk=lead.pk).update(assigned_to=member, assigned_at=now, updated_at=now)
     lead.assigned_to = member
     from apps.leads.followup_rules import follow_lead_owner
 
@@ -259,7 +260,7 @@ class LeadBulkCampaignView(APIView):
             .values_list("pk", flat=True)
         )
         with transaction.atomic():
-            moved = Lead.objects.filter(pk__in=ids).exclude(campaign=campaign).update(campaign=campaign)
+            moved = Lead.objects.filter(pk__in=ids).exclude(campaign=campaign).update(campaign=campaign, updated_at=timezone.now())
             if moved:
                 label = f"Moved to campaign {campaign.name}" if campaign else "Removed from its campaign"
                 LeadActivity.objects.bulk_create([

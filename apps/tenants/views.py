@@ -15,6 +15,8 @@ POST /api/v1/public/register/
 """
 import logging
 
+from django.conf import settings
+
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.throttling import ScopedRateThrottle
@@ -73,7 +75,7 @@ class TenantRegistrationAPIView(APIView):
                     "error": "registrations_closed",
                     "message": (
                         "New registrations are temporarily paused. "
-                        "Please contact support@telecrm.in"
+                        "Please contact hello@dialsathi.com"
                     ),
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -165,7 +167,7 @@ class TenantCheckSubdomainAPIView(APIView):
             {
                 "available": not taken,
                 "slug": slug,
-                "url": f"https://{slug}.telecrm.in",
+                "url": f"https://{slug}.{settings.BASE_DOMAIN}",
                 "reason": "taken" if taken else None,
             }
         )

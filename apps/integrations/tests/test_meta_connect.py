@@ -473,3 +473,139 @@ def test_the_form_api_sets_and_clears_the_campaign(page, admin):
     assert patch_form({"campaign": archived.pk}).status_code == 400
     r = patch_form({"campaign": None})
     assert r.data["campaign"] is None
+
+
+@override_settings(**META)
+def test_a_card_added_before_signing_in_switches_to_field_mapping(page, admin):
+    """
+    The Meta card added first (no mode) used to keep asking for a Page token
+    and app secret after "Continue with Facebook". Connecting a Page marks it.
+    """
+    from apps.integrations.serializers import LeadSourceConfigSerializer
+
+    old = LeadSourceConfig.objects.create(source=LeadSource.META_FACEBOOK, is_active=True,
+                                          credentials={"verify_token": "vt"}, options={"field_mapping": {"q": "city"}})
+    ig = LeadSourceConfig.objects.create(source=LeadSource.META_INSTAGRAM, is_active=True, credentials={})
+    assert not LeadSourceConfigSerializer(ig).data["credentials_status"]["facebook_login"]
+
+    graph = FakeGraph({
+        ("POST", "P1/subscribed_apps"): {"success": True},
+        ("GET", "P1/leadgen_forms"): {"data": []},
+    })
+    with patch("apps.integrations.meta_connect.requests.request", graph):
+        meta_connect.connect_page(page, agent=admin)
+
+    old.refresh_from_db()
+    assert old.credentials["mode"] == "facebook_login" and old.credentials["verify_token"] == "vt"
+    assert old.options["field_mapping"] == {"q": "city"}
+    assert LeadSourceConfigSerializer(old).data["credentials_status"]["facebook_login"]
+    # The Instagram card has no flag, but a Page is connected: mapping view too.
+    assert LeadSourceConfigSerializer(ig).data["credentials_status"]["facebook_login"]
+
+
+def test_the_manual_token_set_up_still_shows_its_token_fields(page):
+    from apps.integrations.serializers import LeadSourceConfigSerializer
+
+    page.connected = True
+    page.save()
+    manual = LeadSourceConfig.objects.create(source=LeadSource.META_FACEBOOK, is_active=True,
+                                             credentials={"access_token": "x", "page_id": "P9"})
+    assert not LeadSourceConfigSerializer(manual).data["credentials_status"]["facebook_login"]
+
+
+@override_settings(**META)
+def test_an_instagram_lead_uses_the_instagram_cards_mapping(page):
+    _connected(page)
+    LeadSourceConfig.objects.create(source=LeadSource.META_INSTAGRAM, is_active=True,
+                                    options={"field_mapping": {"which_city": "city"}})
+    MetaLeadForm.objects.create(page=page, form_id="F1")
+    data = _lead_json("L5", platform="ig")
+    data["field_data"].append({"name": "which_city", "values": ["Nagpur"]})
+    with patch("apps.integrations.meta_connect.requests.request", FakeGraph({("GET", "L5"): data})):
+        meta_connect.handle_leadgen("P1", "F1", "L5")
+    assert Lead.objects.get(source_lead_id="L5").city == "Nagpur"
+
+
+# ============================================================
+# Field mapping per form
+# ============================================================
+
+def _form_req(view, method, user, form_id, data=None):
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    request = getattr(APIRequestFactory(), method)("/x/", data or {}, format="json")
+    force_authenticate(request, user=user)
+    return view.as_view()(request, form_id=form_id)
+
+
+@override_settings(**META)
+def test_each_form_lists_its_own_questions_with_what_happens_to_them(page, admin):
+    from apps.integrations.meta_connect_views import MetaConnectFormFieldsView
+
+    _connected(page)
+    LeadSourceConfig.objects.filter(source=LeadSource.META_FACEBOOK).update(
+        options={"field_mapping": {"Which course?": "requirement"}})
+    MetaLeadForm.objects.create(page=page, form_id="F1", name="Course enquiry", field_mapping={"phone_number": "alternate_phone"})
+    graph = FakeGraph({("GET", "F1"): {"questions": [
+        {"key": "full_name", "label": "Full name", "type": "FULL_NAME"},
+        {"key": "phone_number", "label": "Phone", "type": "PHONE"},
+        {"key": "which_course?", "label": "Which course?", "type": "CUSTOM"},
+        {"key": "batch_time", "label": "Batch time", "type": "CUSTOM"},
+    ]}})
+    with patch("apps.integrations.meta_connect.requests.request", graph):
+        r = _form_req(MetaConnectFormFieldsView, "get", admin, "F1")
+    assert r.status_code == 200
+    rows = {q["key"]: q for q in r.data["questions"]}
+    assert rows["full_name"]["fallback"] == "name" and rows["full_name"]["target"] == ""
+    assert rows["phone_number"]["target"] == "alternate_phone"
+    assert rows["which_course?"]["fallback"] == "requirement"
+    assert rows["batch_time"]["fallback"] == ""
+    assert len(MetaLeadForm.objects.get(form_id="F1").questions) == 4  # kept for later
+
+
+def test_saving_a_forms_mapping_checks_the_targets(page, admin):
+    from apps.integrations.meta_connect_views import MetaConnectFormView
+    from apps.leads.models import CustomField
+
+    CustomField.objects.create(name="Batch time", field_key="batch_time", field_type="text")
+    MetaLeadForm.objects.create(page=page, form_id="F1")
+    r = _form_req(MetaConnectFormView, "patch", admin, "F1",
+                  {"field_mapping": {"batch_time": "custom:batch_time", "full_name": "", "x": "ignore"}})
+    assert r.status_code == 200 and r.data["mapped_count"] == 2
+    assert MetaLeadForm.objects.get(form_id="F1").field_mapping == {"batch_time": "custom:batch_time", "x": "ignore"}
+    r = _form_req(MetaConnectFormView, "patch", admin, "F1", {"field_mapping": {"a": "salary"}})
+    assert r.status_code == 400
+
+
+@override_settings(**META)
+def test_two_forms_map_the_same_question_differently(page):
+    _connected(page)
+    LeadSourceConfig.objects.filter(source=LeadSource.META_FACEBOOK).update(
+        options={"field_mapping": {"location": "state"}})
+    MetaLeadForm.objects.create(page=page, form_id="F1", field_mapping={"location": "city"})
+    MetaLeadForm.objects.create(page=page, form_id="F2")
+
+    def lead(lid, form_id, phone):
+        d = _lead_json(lid, phone=phone, form_id=form_id)
+        d["field_data"].append({"name": "location", "values": ["Kerala"]})
+        return d
+
+    graph = FakeGraph({("GET", "L1"): lead("L1", "F1", "+919812300001"),
+                       ("GET", "L2"): lead("L2", "F2", "+919812300002")})
+    with patch("apps.integrations.meta_connect.requests.request", graph):
+        meta_connect.handle_leadgen("P1", "F1", "L1")
+        meta_connect.handle_leadgen("P1", "F2", "L2")
+    first, second = Lead.objects.get(source_lead_id="L1"), Lead.objects.get(source_lead_id="L2")
+    assert first.city == "Kerala" and first.state == ""
+    assert second.state == "Kerala", "a form without its own mapping uses the integration-wide one"
+
+
+@override_settings(**META)
+def test_refreshing_forms_keeps_their_questions(page):
+    _connected(page)
+    graph = FakeGraph({("GET", "P1/leadgen_forms"): {"data": [
+        {"id": "F3", "name": "New", "status": "ACTIVE", "questions": [{"key": "email", "label": "Email", "type": "EMAIL"}]},
+    ]}})
+    with patch("apps.integrations.meta_connect.requests.request", graph):
+        meta_connect.refresh_forms(page)
+    assert MetaLeadForm.objects.get(form_id="F3").questions == [{"key": "email", "label": "Email", "type": "EMAIL"}]

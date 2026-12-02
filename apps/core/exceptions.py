@@ -128,7 +128,7 @@ class TenantSuspendedException(TeleCRMBaseException):
     default_code = "account_suspended"
     default_detail = (
         "Your account has been suspended. "
-        "Please contact support at support@telecrm.in"
+        "Please contact support at hello@dialsathi.com"
     )
 
 

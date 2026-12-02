@@ -261,8 +261,8 @@ class Command(BaseCommand):
             from apps.superadmin.models import GlobalSettings
 
             defaults = {
-                "platform_name": "TeleCRM",
-                "support_email": "support@telecrm.in",
+                "platform_name": "DialSathi",
+                "support_email": "hello@dialsathi.com",
                 "default_trial_days": "14",
                 "max_tenants": "1000",
                 "maintenance_mode": "false",

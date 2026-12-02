@@ -286,9 +286,20 @@ def connect_page(page, agent=None):
             credentials={"mode": "facebook_login"},
             options={"duplicate_action": "skip"},
         )
-    elif not config.is_active:
-        config.is_active = True
-        config.save(update_fields=["is_active", "status"])
+    else:
+        # A record that existed before signing in (the card was added first,
+        # or the old manual set-up) is marked too, so its Configure dialog
+        # shows the field mapping instead of asking for tokens. Any manual
+        # credentials it holds are kept.
+        fields = []
+        if (config.credentials or {}).get("mode") != "facebook_login":
+            config.credentials = {**(config.credentials or {}), "mode": "facebook_login"}
+            fields.append("credentials")
+        if not config.is_active:
+            config.is_active = True
+            fields += ["is_active", "status"]
+        if fields:
+            config.save(update_fields=fields)
 
     refresh_forms(page, first_time=True)
     return page
@@ -319,20 +330,55 @@ def refresh_forms(page, *, first_time: bool = False) -> int:
     from apps.integrations.models import MetaLeadForm
 
     forms = _get_all(f"{page.page_id}/leadgen_forms", {
-        "access_token": page.token, "fields": "id,name,status", "limit": 100,
+        "access_token": page.token, "fields": "id,name,status,questions", "limit": 100,
     })
     for f in forms:
+        questions = clean_questions(f.get("questions"))
         form, created = MetaLeadForm.objects.get_or_create(
             form_id=str(f["id"]),
             defaults={"page": page, "name": (f.get("name") or "")[:300], "status": f.get("status", ""),
+                      "questions": questions,
                       "enabled": (f.get("status") == "ACTIVE") and (first_time or page.auto_add_new_forms)},
         )
         if not created:
             form.page = page
             form.name = (f.get("name") or "")[:300]
             form.status = f.get("status", "")
-            form.save(update_fields=["page", "name", "status", "updated_at"])
+            fields = ["page", "name", "status", "updated_at"]
+            if questions:
+                form.questions = questions
+                fields.append("questions")
+            form.save(update_fields=fields)
     return len(forms)
+
+
+def clean_questions(raw) -> list[dict]:
+    """Meta's `questions` → [{key, label, type}] (only what the mapping screen needs)."""
+    out = []
+    for q in raw or []:
+        if not isinstance(q, dict):
+            continue
+        key = str(q.get("key") or q.get("id") or "").strip()
+        if not key:
+            continue
+        out.append({"key": key[:200], "label": str(q.get("label") or "")[:300], "type": str(q.get("type") or "")[:40]})
+    return out
+
+
+def form_questions(form) -> list[dict]:
+    """The form's questions fresh from Meta (saved on the form), or the saved list if Meta can't be reached."""
+    page = form.page
+    if page is not None and page.connected and page.token:
+        try:
+            data = _call("GET", form.form_id, params={"access_token": page.token, "fields": "questions"})
+        except MetaError:
+            return form.questions or []
+        questions = clean_questions(data.get("questions"))
+        if questions and questions != form.questions:
+            form.questions = questions
+            form.save(update_fields=["questions", "updated_at"])
+        return questions or form.questions or []
+    return form.questions or []
 
 
 # ============================================================
@@ -450,7 +496,14 @@ def handle_leadgen(page_id: str, form_id: str, leadgen_id: str, *, lead_json: di
         page.save(update_fields=["last_error", "updated_at"])
         raise
 
-    mapping = ((config.options if config else None) or {}).get("field_mapping", {})
+    mapping = dict(((config.options if config else None) or {}).get("field_mapping", {}) or {})
+    if data.get("platform") == "ig":
+        # An Instagram lead also honours a mapping saved on the Instagram card.
+        ig = LeadSourceConfig.objects.filter(source=LeadSource.META_INSTAGRAM).first()
+        mapping.update(((ig.options if ig else None) or {}).get("field_mapping", {}) or {})
+    # The form's own mapping wins over the integration-wide one.
+    if form is not None and form.field_mapping:
+        mapping.update(form.field_mapping)
     lead_data = build_lead_data(data, mapping, form)
     if not lead_data.get("phone"):
         return "no_phone"

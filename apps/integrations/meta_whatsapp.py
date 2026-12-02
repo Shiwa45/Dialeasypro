@@ -1001,6 +1001,17 @@ def process_payload(payload: dict, config, webhook_log=None) -> dict:
     from apps.core.exceptions import PlanLimitExceededException
 
     messages, statuses = parse_webhook(payload)
+
+    # Template approvals / rejections from WhatsApp Manager
+    # (field "message_template_status_update").
+    templates_updated = 0
+    try:
+        from apps.communications.meta_templates import apply_status_updates
+
+        templates_updated = apply_status_updates(payload)
+    except Exception as exc:  # noqa: BLE001 — never sink the messages in this delivery
+        logger.error("[Meta CTWA] Template status update failed: %s", exc, exc_info=True)
+
     summary = {
         "messages": len(messages),
         "statuses": len(statuses),
@@ -1010,6 +1021,7 @@ def process_payload(payload: dict, config, webhook_log=None) -> dict:
         "errors": 0,
         "quota_blocked": 0,
         "last_error": "",
+        "templates_updated": templates_updated,
     }
 
     summary["by_account"] = {}

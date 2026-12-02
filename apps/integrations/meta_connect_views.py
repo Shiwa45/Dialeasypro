@@ -12,7 +12,8 @@ Tenant API (admins), under /api/v1/integrations/meta/connect/:
   POST   connect/pages/<page_id>/disconnect/
   POST   connect/pages/<page_id>/refresh-forms/
   PATCH  connect/pages/<page_id>/       {auto_add_new_forms}
-  PATCH  connect/forms/<form_id>/       {enabled, assign_mode, assign_agent, assign_team, campaign}
+  PATCH  connect/forms/<form_id>/       {enabled, assign_mode, assign_agent, assign_team, campaign, field_mapping}
+  GET    connect/forms/<form_id>/fields/ this form's questions, its mapping and the automatic guesses
 
 Public domain (no tenant in the host):
   GET      /api/v1/public/meta/oauth/callback/   Facebook sends the admin back here
@@ -60,6 +61,8 @@ def _form_json(form) -> dict:
         "assign_team_name": form.assign_team.name if form.assign_team_id else None,
         "campaign": form.campaign_id,
         "campaign_name": form.campaign.name if form.campaign_id else None,
+        "question_count": len(form.questions or []),
+        "mapped_count": len(form.field_mapping or {}),
         "leads_received": form.leads_received,
         "last_lead_at": form.last_lead_at,
     }
@@ -233,6 +236,11 @@ class MetaConnectFormView(APIView):
                                     status=status.HTTP_400_BAD_REQUEST)
             else:
                 form.campaign = None
+        if "field_mapping" in data:
+            mapping, problem = _clean_mapping(data["field_mapping"])
+            if problem:
+                return Response({"error": "validation_error", "message": problem}, status=status.HTTP_400_BAD_REQUEST)
+            form.field_mapping = mapping
         if form.assign_mode == MetaLeadForm.ASSIGN_AGENT and form.assign_agent is None:
             return Response({"error": "validation_error", "message": "Pick the agent who gets this form's leads."},
                             status=status.HTTP_400_BAD_REQUEST)
@@ -242,6 +250,61 @@ class MetaConnectFormView(APIView):
         form.save()
         form.refresh_from_db()
         return Response(_form_json(form))
+
+
+def _clean_mapping(raw) -> tuple[dict, str]:
+    """{question key: target} with blanks ("automatic") dropped; an unknown target is refused."""
+    from apps.integrations.field_mapping import STANDARD_TARGETS
+    from apps.leads.models import CustomField
+
+    if raw in (None, ""):
+        return {}, ""
+    if not isinstance(raw, dict):
+        return {}, "Send the mapping as {question: CRM field}."
+    custom = set(CustomField.objects.filter(is_active=True).values_list("field_key", flat=True))
+    out = {}
+    for key, target in raw.items():
+        key, target = str(key).strip(), str(target or "").strip()
+        if not key or not target:
+            continue
+        ok = target in STANDARD_TARGETS or target == "ignore" or (
+            target.startswith("custom:") and target.split(":", 1)[1] in custom)
+        if not ok:
+            return {}, f'"{target}" is not a CRM field.'
+        out[key[:200]] = target
+    return out, ""
+
+
+class MetaConnectFormFieldsView(APIView):
+    """
+    GET /api/v1/integrations/meta/connect/forms/<form_id>/fields/
+
+    The form's questions (fresh from Meta when the Page is reachable), what
+    each is mapped to on this form, and what the CRM would do with it
+    unmapped — the integration-wide mapping, else the automatic guess.
+    """
+
+    permission_classes = [IsTenantAdmin]
+
+    def get(self, request, form_id):
+        from apps.core.constants import LeadSource
+        from apps.integrations.field_mapping import AUTO_MAP, _loose
+        from apps.integrations.models import LeadSourceConfig, MetaLeadForm
+
+        form = MetaLeadForm.objects.select_related("page").filter(form_id=str(form_id)).first()
+        if form is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        questions = meta_connect.form_questions(form)
+        config = LeadSourceConfig.objects.filter(source=LeadSource.META_FACEBOOK).first()
+        general = ((config.options if config else None) or {}).get("field_mapping", {}) or {}
+        general_loose = {_loose(k): v for k, v in general.items()}
+        rows = []
+        for q in questions:
+            fallback = (general.get(q["key"]) or general_loose.get(_loose(q["key"]))
+                        or general_loose.get(_loose(q["label"])) or AUTO_MAP.get(q["key"].lower()) or "")
+            rows.append({**q, "target": (form.field_mapping or {}).get(q["key"], ""), "fallback": fallback})
+        return Response({"form_id": form.form_id, "name": form.name, "questions": rows,
+                         "field_mapping": form.field_mapping or {}})
 
 
 class MetaConnectFetchView(APIView):

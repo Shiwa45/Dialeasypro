@@ -217,6 +217,9 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
     unmapped = serializers.SerializerMethodField()
 
     account_label = serializers.CharField(source="account.label", read_only=True, default=None)
+    # Send it to Meta (create, or edit the one there) as part of this save.
+    # Only for numbers on the Meta Cloud API; see meta_templates.
+    submit_to_meta = serializers.BooleanField(write_only=True, required=False, default=False)
 
     class Meta:
         model = WhatsAppTemplate
@@ -226,8 +229,13 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
             "body_text", "footer_text",
             "variable_mapping", "provider", "provider_template_id", "status",
             "is_active", "usage_count", "placeholders", "unmapped",
+            "meta_template_id", "meta_status", "rejected_reason", "buttons", "last_synced_at",
+            "submit_to_meta",
         ]
-        read_only_fields = ["id", "usage_count"]
+        read_only_fields = [
+            "id", "usage_count", "meta_template_id", "meta_status", "rejected_reason", "buttons",
+            "last_synced_at",
+        ]
         # The per-account name rule is checked in validate() with a message
         # that says where the clash is; DRF's generated one names columns.
         validators = []
@@ -236,6 +244,7 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
         """Unique per account — the database would otherwise answer with a 500."""
         inst = self.instance
         name = data.get("name", getattr(inst, "name", None))
+        language = data.get("language", getattr(inst, "language", None) or "en")
         account = data["account"] if "account" in data else getattr(inst, "account", None)
         if name:
             # Numbers in one WhatsApp Business Account share its templates,
@@ -243,6 +252,9 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
             owners = account.same_business_account() if account is not None else None
             clash = (WhatsAppTemplate.objects.filter(name=name, account__in=owners) if owners is not None
                      else WhatsAppTemplate.objects.filter(name=name, account__isnull=True))
+            # Meta keys a template by name and language: "welcome" in Hindi is
+            # a different template from "welcome" in English.
+            clash = clash.filter(language=language)
             if inst is not None:
                 clash = clash.exclude(pk=inst.pk)
             found = clash.select_related("account").first()
@@ -254,8 +266,17 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
                 else:
                     where = (f"on {found.account.label}, in the same WhatsApp Business Account — "
                              "it can already be sent from this number")
-                raise serializers.ValidationError({"name": f'A template "{name}" already exists {where}.'})
+                raise serializers.ValidationError(
+                    {"name": f'A template "{name}" in this language already exists {where}.'})
         return data
+
+    def create(self, validated_data):
+        self.submit_requested = validated_data.pop("submit_to_meta", False)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        self.submit_requested = validated_data.pop("submit_to_meta", False)
+        return super().update(instance, validated_data)
 
     def get_placeholders(self, obj) -> list:
         from apps.communications.whatsapp_ready import placeholder_numbers

@@ -93,8 +93,28 @@ class LeadSourceConfigSerializer(serializers.ModelSerializer):
             "has_google_key": bool(creds.get("google_key")),
             # Set up through "Continue with Facebook": Pages and forms are
             # managed on their own card, not with pasted credentials.
-            "facebook_login": creds.get("mode") == "facebook_login",
+            "facebook_login": self._facebook_login(obj, creds),
         }
+
+    @staticmethod
+    def _facebook_login(obj, creds) -> bool:
+        """
+        Leads come through "Continue with Facebook". The mode flag is set when
+        signing in creates this record — but a workspace that had added the
+        Meta integration card BEFORE signing in kept a record without it, and
+        its Configure dialog went on asking for a Page token and app secret
+        while hiding nothing. A connected Page settles it, unless this record
+        still carries its own manual token set-up.
+        """
+        if creds.get("mode") == "facebook_login":
+            return True
+        if obj.source not in (LeadSource.META_FACEBOOK, LeadSource.META_INSTAGRAM):
+            return False
+        if creds.get("access_token"):
+            return False
+        from apps.integrations.models import MetaLeadPage
+
+        return MetaLeadPage.objects.filter(connected=True).exists()
 
     def update(self, instance, validated_data):
         # Merge credentials so a partial update never wipes existing secrets:

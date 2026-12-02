@@ -98,6 +98,14 @@ app.conf.beat_schedule = {
         "options": {"queue": "bulk_ops"},
     },
 
+    # WhatsApp templates made in Meta's WhatsApp Manager, and their approval
+    # status, pulled into the CRM (Meta Cloud numbers only).
+    "sync-whatsapp-templates": {
+        "task": "apps.communications.tasks.sync_whatsapp_templates",
+        "schedule": crontab(minute=17),
+        "options": {"queue": "default"},
+    },
+
     # ---- Meta Lead Ads ----------------------------------------
     # Safety net behind the leadgen webhook: import any Facebook/Instagram
     # lead the webhook missed. Leads already in the CRM are skipped.

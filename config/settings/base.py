@@ -489,7 +489,7 @@ EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=True, cast=bool)
 EMAIL_HOST_USER = config("EMAIL_HOST_USER", default="")
 EMAIL_HOST_PASSWORD = config("EMAIL_HOST_PASSWORD", default="")
 DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="TeleCRM <noreply@telecrm.in>")
-SUPPORT_EMAIL = config("SUPPORT_EMAIL", default="support@telecrm.in")
+SUPPORT_EMAIL = config("SUPPORT_EMAIL", default="hello@dialsathi.com")
 
 # ============================================================
 # Phase 3: Communication Provider Settings

@@ -2,6 +2,7 @@
 from django.urls import path
 from apps.communications.views import (
     WhatsAppTemplateListView, WhatsAppTemplateDetailView, WhatsAppMessageListView,
+    WhatsAppTemplateSyncView, WhatsAppTemplateSubmitView,
     SendWhatsAppView, SendSMSView, LogNativeWhatsAppView,
     BulkCampaignListCreateView, BulkCampaignDetailView,
     BulkCampaignLaunchView,
@@ -37,8 +38,10 @@ urlpatterns = [
     path("whatsapp/inbox/<int:lead_id>/", WhatsAppInboxThreadView.as_view(), name="api_wa_inbox_thread"),
     path("whatsapp/inbox/<int:lead_id>/read/", WhatsAppInboxReadView.as_view(), name="api_wa_inbox_read"),
     path("whatsapp/conversations/", WhatsAppConversationListView.as_view(), name="api_wa_conversations"),
+    path("whatsapp/templates/sync/", WhatsAppTemplateSyncView.as_view(), name="api_wa_templates_sync"),
     path("whatsapp/templates/", WhatsAppTemplateListView.as_view(), name="api_wa_templates"),
     path("whatsapp/templates/<int:pk>/", WhatsAppTemplateDetailView.as_view(), name="api_wa_template_detail"),
+    path("whatsapp/templates/<int:pk>/submit/", WhatsAppTemplateSubmitView.as_view(), name="api_wa_template_submit"),
     path("template-media/", TemplateMediaUploadView.as_view(), name="api_template_media"),
     path("whatsapp/messages/", WhatsAppMessageListView.as_view(), name="api_wa_messages"),
     path("whatsapp/send/", SendWhatsAppView.as_view(), name="api_wa_send"),

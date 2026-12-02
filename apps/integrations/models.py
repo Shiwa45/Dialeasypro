@@ -318,6 +318,15 @@ class MetaLeadForm(TimeStampedModel):
         "leads.Campaign", on_delete=models.SET_NULL, null=True, blank=True, related_name="meta_forms",
     )
 
+    # This form's own questions → CRM fields, {question key: target}. Forms
+    # ask different things ("Which city?" on one, "Preferred location" on
+    # another), so one integration-wide list of every form's questions was a
+    # confusing mix. Targets as in field_mapping.py. A question not mapped
+    # here falls back to the integration-wide mapping, then the automatic one.
+    field_mapping = models.JSONField(default=dict, blank=True)
+    # The form's questions as Meta last listed them: [{key, label, type}].
+    questions = models.JSONField(default=list, blank=True)
+
     leads_received = models.PositiveIntegerField(default=0)
     last_lead_at = models.DateTimeField(null=True, blank=True)
 

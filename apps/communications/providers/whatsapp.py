@@ -8,7 +8,7 @@ WhatsAppConfig), not from global settings — this is multi-tenant, so each
 tenant sends through their own WhatsApp Business account. All implement the
 same two-method interface:
 
-  send_template(phone, template_id, variables) → provider_message_id
+  send_template(phone, template_id, variables, **options) → provider_message_id
   send_text(phone, message)                    → provider_message_id
 
 Credential shapes, by provider:
@@ -52,7 +52,7 @@ class WhatsAppProviderBase:
                 f"{self.__class__.__name__} is missing credential(s): {', '.join(missing)}"
             )
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
         raise NotImplementedError
 
     def send_text(self, phone: str, message: str) -> str:
@@ -118,20 +118,34 @@ class MetaCloudProvider(WhatsAppProviderBase):
             "Content-Type": "application/json",
         }
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
+        """
+        options:
+          language — the template's own language code ("hi", "en_US"); Meta
+                     finds a template by name AND language, so sending a
+                     Hindi template as "en" fails. Falls back to the number's
+                     default language.
+          header   — {"type": "image"|"video"|"document", "url": ...} for a
+                     template with a media header, which Meta will not send
+                     without the file.
+        """
         components = []
+        header = options.get("header") or {}
+        if header.get("type") in ("image", "video", "document") and header.get("url"):
+            kind = header["type"]
+            components.append({"type": "header", "parameters": [{"type": kind, kind: {"link": header["url"]}}]})
         if variables:
-            components = [{
+            components.append({
                 "type": "body",
                 "parameters": [{"type": "text", "text": str(v)} for v in variables],
-            }]
+            })
         payload = {
             "messaging_product": "whatsapp",
             "to": self._e164_no_plus(phone),
             "type": "template",
             "template": {
                 "name": template_id,
-                "language": {"code": self.credentials.get("language", "en")},
+                "language": {"code": options.get("language") or self.credentials.get("language", "en")},
                 "components": components,
             },
         }
@@ -169,7 +183,7 @@ class InteraktProvider(WhatsAppProviderBase):
             "Content-Type": "application/json",
         }
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
         payload = {
             "countryCode": "+91",
             "phoneNumber": self._local(phone),
@@ -219,7 +233,7 @@ class AiSensyProvider(WhatsAppProviderBase):
             "templateParams": [str(p) for p in params],
         }
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
         data = self._post(self.BASE_URL, json=self._payload(template_id, phone, variables))
         return data.get("messageId") or data.get("id", "")
 
@@ -251,7 +265,7 @@ class WatiProvider(WhatsAppProviderBase):
     def _base(self) -> str:
         return self.credentials["api_endpoint"].rstrip("/")
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
         # WATI keys template params by name; positional templates use 1..N.
         params = [{"name": str(i + 1), "value": str(v)} for i, v in enumerate(variables)]
         url = (
@@ -310,7 +324,7 @@ class GupshupProvider(WhatsAppProviderBase):
         }
         return self._post(self.BASE_URL, headers=self._headers(), data=data).get("messageId", "")
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
         import json as _json
 
         data = {
@@ -333,7 +347,7 @@ class MockWhatsAppProvider(WhatsAppProviderBase):
         # No required credentials — this must never raise.
         self.credentials = credentials or {}
 
-    def send_template(self, phone: str, template_id: str, variables: list) -> str:
+    def send_template(self, phone: str, template_id: str, variables: list, **options) -> str:
         logger.info("[Mock WA] template %s → %s | vars=%s", template_id, phone, variables)
         return f"mock_{uuid.uuid4().hex[:8]}"
 

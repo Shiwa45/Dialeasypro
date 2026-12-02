@@ -164,6 +164,7 @@ def send_whatsapp_chunk(self, schema_name: str, campaign_id: str, recipient_ids:
                 phone=recipient.phone,
                 template_id=campaign.template.provider_name if campaign.template else "",
                 variables=_extract_variables(campaign.template, recipient.lead),
+                **template_send_options(campaign.template),
             )
 
             # Save WhatsApp message record
@@ -540,6 +541,7 @@ def send_single_whatsapp(self, schema_name: str, lead_id: int, message: str,
                 phone=lead.phone,
                 template_id=template.provider_name,
                 variables=values,
+                **template_send_options(template),
             )
             # Record what the customer actually received.
             message = template.render_with(values)
@@ -861,6 +863,16 @@ def whatsapp_launch_problem(campaign) -> str:
     return ""
 
 
+def template_send_options(template) -> dict:
+    """The template's language, and its media header file, for the provider."""
+    if template is None:
+        return {}
+    opts = {"language": template.language or None}
+    if template.header_type in ("image", "video", "document") and template.header_media_url:
+        opts["header"] = {"type": template.header_type, "url": template.header_media_url}
+    return opts
+
+
 def _extract_variables(template, lead) -> list:
     """Ordered values for {{1}}..{{N}} from the template's mapping."""
     if not template:
@@ -934,3 +946,30 @@ def launch_scheduled_campaigns(self, schema_name: str = None):
             queue="bulk_ops",
         )
         logger.info(f"[Task] Launched scheduled campaign: {campaign.name}")
+
+
+@shared_task(base=TenantAwareTask, bind=True)
+def sync_whatsapp_templates(self, schema_name: str = None):
+    """
+    Beat, hourly: pull WhatsApp templates from Meta for every tenant with a
+    Meta Cloud number, so templates made in WhatsApp Manager appear in the CRM
+    and approval states stay current even when Meta's template-status webhook
+    is not subscribed. Tenants without such a number do nothing.
+    """
+    if not schema_name:
+        from apps.core.utils import get_all_tenant_schemas
+
+        for schema in get_all_tenant_schemas():
+            sync_whatsapp_templates.apply_async(args=[schema], queue="default")
+        return None
+
+    from apps.communications.meta_templates import pull_all, syncable
+    from apps.communications.models import WhatsAppConfig
+
+    accounts = [a for a in WhatsAppConfig.objects.filter(provider="meta_cloud") if syncable(a)]
+    if not accounts:
+        return None
+    result = pull_all(accounts)
+    for err in result.get("errors") or []:
+        logger.warning("[WA templates] %s: %s", schema_name, err)
+    return result

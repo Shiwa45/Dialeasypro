@@ -272,6 +272,7 @@ class WhatsAppTemplate(TimeStampedModel):
         ("approved", "Approved"),
         ("rejected", "Rejected"),
         ("paused", "Paused by Meta"),
+        ("disabled", "Disabled by Meta"),
     ]
 
     # Which WhatsApp account the template was approved on. Meta approves a
@@ -323,17 +324,32 @@ class WhatsAppTemplate(TimeStampedModel):
     is_active = models.BooleanField(default=True)
     usage_count = models.PositiveIntegerField(default=0)
 
+    # ---- Meta WhatsApp Manager sync (Meta Cloud API accounts) -------------
+    # The template's id in the WhatsApp Business Account, once it exists
+    # there — created from the CRM, or pulled in by "Sync with Meta". Not the
+    # name it is sent by: Meta sends by name + language.
+    meta_template_id = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    # Meta's own word for its state (APPROVED, PENDING, REJECTED, PAUSED, ...).
+    meta_status = models.CharField(max_length=30, blank=True, default="")
+    rejected_reason = models.CharField(max_length=300, blank=True, default="")
+    # Buttons as Meta holds them, kept so a synced template shows what the
+    # customer will see. Not edited from the CRM.
+    buttons = models.JSONField(default=list, blank=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         verbose_name = "WhatsApp Template"
         verbose_name_plural = "WhatsApp Templates"
         ordering = ["name"]
+        # Meta keys a template by name AND language — "welcome" in English and
+        # in Hindi are two templates — so the name is unique per language.
         constraints = [
             models.UniqueConstraint(
-                fields=["account", "name"], name="whatsapp_template_name_per_account",
+                fields=["account", "name", "language"], name="whatsapp_template_name_lang_per_account",
             ),
             models.UniqueConstraint(
-                fields=["name"], condition=models.Q(account__isnull=True),
-                name="whatsapp_template_name_shared",
+                fields=["name", "language"], condition=models.Q(account__isnull=True),
+                name="whatsapp_template_name_lang_shared",
             ),
         ]
 

@@ -17,8 +17,9 @@ WhatsAppConversationListView GET       /api/v1/comms/whatsapp/conversations/?lea
 """
 import logging
 
-from django.db import connection
+from django.db import connection, transaction
 from rest_framework import generics, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -77,6 +78,20 @@ class WhatsAppTemplateListView(generics.ListCreateAPIView):
                 qs = qs.filter(Q(account__in=sender.same_business_account()) | Q(account__isnull=True))
         return qs.order_by("name")
 
+    def perform_create(self, serializer):
+        # Saved and sent to Meta together: if Meta refuses it (a name it
+        # won't take, wording it rejects outright), nothing is kept, and the
+        # admin sees Meta's own reason against the form.
+        from apps.communications.meta_templates import TemplateSyncError, submit
+
+        with transaction.atomic():
+            template = serializer.save()
+            if getattr(serializer, "submit_requested", False):
+                try:
+                    submit(template)
+                except TemplateSyncError as exc:
+                    raise ValidationError({"meta": [str(exc)]}) from exc
+
 
 class WhatsAppTemplateDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
@@ -105,9 +120,87 @@ class WhatsAppTemplateDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return WhatsAppTemplate.objects.all()
 
+    def perform_update(self, serializer):
+        # Wording changes go to Meta when asked (Meta allows editing approved,
+        # rejected or paused templates; an approved one once a day). A change
+        # only to the variable mapping or status stays in the CRM.
+        from apps.communications.meta_templates import TemplateSyncError, submit
+
+        with transaction.atomic():
+            template = serializer.save()
+            if getattr(serializer, "submit_requested", False):
+                try:
+                    submit(template)
+                except TemplateSyncError as exc:
+                    raise ValidationError({"meta": [str(exc)]}) from exc
+
     def perform_destroy(self, instance):
+        # ?delete_on_meta=true also deletes it from the WhatsApp Business
+        # Account (every language of that name, as Meta does).
+        if self.request.query_params.get("delete_on_meta") == "true" and instance.meta_template_id:
+            from apps.communications.meta_templates import TemplateSyncError, delete_on_meta
+
+            try:
+                delete_on_meta(instance)
+            except TemplateSyncError as exc:
+                raise ValidationError({"meta": [str(exc)]}) from exc
+            instance.meta_status = "DELETED"
+            instance.status = "disabled"
         instance.is_active = False
-        instance.save(update_fields=["is_active"])
+        instance.save(update_fields=["is_active", "meta_status", "status"])
+
+
+class WhatsAppTemplateSyncView(APIView):
+    """
+    POST /api/v1/comms/whatsapp/templates/sync/   {"account": <id>?}
+
+    Pull templates from Meta (WhatsApp Manager) for one number's WhatsApp
+    Business Account, or every Meta Cloud number when none is named.
+    """
+
+    permission_classes = [IsTenantAdmin]
+
+    def post(self, request):
+        from apps.communications.meta_templates import TemplateSyncError, pull, pull_all
+
+        account_id = request.data.get("account")
+        if account_id:
+            account = WhatsAppConfig.objects.filter(pk=account_id).first()
+            if account is None:
+                return Response({"error": "not_found", "message": "WhatsApp number not found."},
+                                status=status.HTTP_404_NOT_FOUND)
+            try:
+                result = {**pull(account), "accounts": 1, "errors": []}
+            except TemplateSyncError as exc:
+                return Response({"error": "sync_failed", "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            result = pull_all()
+            if result["accounts"] == 0 and not result["errors"]:
+                return Response(
+                    {"error": "no_meta_numbers",
+                     "message": "No WhatsApp number is connected with the Meta Cloud API (with a WhatsApp "
+                                "Business Account ID and access token), so there is nothing to sync."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        return Response(result)
+
+
+class WhatsAppTemplateSubmitView(APIView):
+    """POST /api/v1/comms/whatsapp/templates/<id>/submit/ — send it to Meta for review (or the edit)."""
+
+    permission_classes = [IsTenantAdmin]
+
+    def post(self, request, pk):
+        from apps.communications.meta_templates import TemplateSyncError, submit
+
+        template = WhatsAppTemplate.objects.select_related("account").filter(pk=pk, is_active=True).first()
+        if template is None:
+            return Response({"error": "not_found", "message": "Template not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            submit(template)
+        except TemplateSyncError as exc:
+            return Response({"error": "meta_refused", "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(WhatsAppTemplateSerializer(template, context={"request": request}).data)
 
 
 class TemplateMediaUploadView(APIView):

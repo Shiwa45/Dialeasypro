@@ -14,6 +14,8 @@ Tenant API (admins), under /api/v1/integrations/meta/connect/:
   PATCH  connect/pages/<page_id>/       {auto_add_new_forms}
   PATCH  connect/forms/<form_id>/       {enabled, assign_mode, assign_agent, assign_team, campaign, field_mapping}
   GET    connect/forms/<form_id>/fields/ this form's questions, its mapping and the automatic guesses
+  POST   connect/forms/<form_id>/copy-mapping/  {to: [form_id, ...] | "all"} copy this form's mapping
+                                        onto the same questions in other forms
 
 Public domain (no tenant in the host):
   GET      /api/v1/public/meta/oauth/callback/   Facebook sends the admin back here
@@ -305,6 +307,60 @@ class MetaConnectFormFieldsView(APIView):
             rows.append({**q, "target": (form.field_mapping or {}).get(q["key"], ""), "fallback": fallback})
         return Response({"form_id": form.form_id, "name": form.name, "questions": rows,
                          "field_mapping": form.field_mapping or {}})
+
+
+class MetaConnectCopyMappingView(APIView):
+    """
+    POST /api/v1/integrations/meta/connect/forms/<form_id>/copy-mapping/
+        {"to": ["F2", "F3"]} or {"to": "all"}
+
+    Copy this form's mapping onto the other forms' matching questions — the
+    same question key, or the same wording — leaving their other questions as
+    they are. Forms are usually copies of each other with a question or two
+    changed, so mapping one and copying beats mapping twenty by hand.
+    """
+
+    permission_classes = [IsTenantAdmin]
+
+    def post(self, request, form_id):
+        from apps.integrations.field_mapping import _loose
+        from apps.integrations.models import MetaLeadForm
+
+        source = MetaLeadForm.objects.filter(form_id=str(form_id)).first()
+        if source is None:
+            return Response(status=status.HTTP_404_NOT_FOUND)
+        if not source.field_mapping:
+            return Response({"error": "validation_error", "message": "This form has no mapping to copy yet."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        to = request.data.get("to")
+        targets = MetaLeadForm.objects.exclude(pk=source.pk)
+        if to != "all":
+            if not isinstance(to, list) or not to:
+                return Response({"error": "validation_error", "message": "Pick the forms to copy to."},
+                                status=status.HTTP_400_BAD_REQUEST)
+            targets = targets.filter(form_id__in=[str(x) for x in to])
+
+        labels = {q["key"]: q.get("label", "") for q in source.questions or []}
+        by_key = dict(source.field_mapping)
+        by_label = {_loose(labels[k]): v for k, v in by_key.items() if labels.get(k)}
+        by_loose_key = {_loose(k): v for k, v in by_key.items()}
+
+        updated, fields_set = 0, 0
+        for form in targets:
+            mapping = dict(form.field_mapping or {})
+            changed = 0
+            for q in form.questions or []:
+                target = (by_key.get(q["key"]) or by_loose_key.get(_loose(q["key"]))
+                          or by_label.get(_loose(q.get("label", ""))))
+                if target and mapping.get(q["key"]) != target:
+                    mapping[q["key"]] = target
+                    changed += 1
+            if changed:
+                form.field_mapping = mapping
+                form.save(update_fields=["field_mapping", "updated_at"])
+                updated += 1
+                fields_set += changed
+        return Response({"forms_updated": updated, "fields_set": fields_set})
 
 
 class MetaConnectFetchView(APIView):

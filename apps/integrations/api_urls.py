@@ -7,7 +7,7 @@ from apps.integrations.views import (
     WebhookLogListView, MetaFormFieldsView, MetaSyncLeadsView,
 )
 from apps.integrations.meta_connect_views import (
-    MetaConnectFetchView, MetaConnectFormFieldsView, MetaConnectFormView, MetaConnectPageActionView,
+    MetaConnectCopyMappingView, MetaConnectFetchView, MetaConnectFormFieldsView, MetaConnectFormView, MetaConnectPageActionView,
     MetaConnectPageView, MetaConnectStartView, MetaConnectStatusView,
 )
 
@@ -26,6 +26,8 @@ urlpatterns = [
     path("meta/connect/forms/<str:form_id>/", MetaConnectFormView.as_view(), name="api_meta_connect_form"),
     path("meta/connect/forms/<str:form_id>/fields/", MetaConnectFormFieldsView.as_view(),
          name="api_meta_connect_form_fields"),
+    path("meta/connect/forms/<str:form_id>/copy-mapping/", MetaConnectCopyMappingView.as_view(),
+         name="api_meta_connect_form_copy_mapping"),
     path("meta/forms/", MetaFormFieldsView.as_view(), name="api_meta_forms"),
     path("meta/sync/", MetaSyncLeadsView.as_view(), name="api_meta_sync"),
     path("meta/", MetaLeadAdsWebhookView.as_view(), name="api_meta_webhook"),

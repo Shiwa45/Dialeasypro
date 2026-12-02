@@ -609,3 +609,24 @@ def test_refreshing_forms_keeps_their_questions(page):
     with patch("apps.integrations.meta_connect.requests.request", graph):
         meta_connect.refresh_forms(page)
     assert MetaLeadForm.objects.get(form_id="F3").questions == [{"key": "email", "label": "Email", "type": "EMAIL"}]
+
+
+def test_a_forms_mapping_copies_onto_the_same_questions_elsewhere(page, admin):
+    from apps.integrations.meta_connect_views import MetaConnectCopyMappingView
+
+    MetaLeadForm.objects.create(page=page, form_id="F1", questions=[
+        {"key": "which_course?", "label": "Which course?", "type": "CUSTOM"},
+        {"key": "batch", "label": "Batch time", "type": "CUSTOM"}],
+        field_mapping={"which_course?": "requirement", "batch": "ignore"})
+    MetaLeadForm.objects.create(page=page, form_id="F2", questions=[
+        {"key": "which_course_(v2)?", "label": "Which course?", "type": "CUSTOM"},
+        {"key": "city", "label": "City", "type": "CITY"}], field_mapping={"city": "state"})
+    MetaLeadForm.objects.create(page=page, form_id="F3", questions=[{"key": "batch", "label": "Batch", "type": "CUSTOM"}])
+    MetaLeadForm.objects.create(page=page, form_id="F4", questions=[{"key": "x", "label": "X", "type": "CUSTOM"}])
+
+    r = _form_req(MetaConnectCopyMappingView, "post", admin, "F1", {"to": "all"})
+    assert r.status_code == 200 and r.data == {"forms_updated": 2, "fields_set": 2}
+    assert MetaLeadForm.objects.get(form_id="F2").field_mapping == {"city": "state", "which_course_(v2)?": "requirement"}
+    assert MetaLeadForm.objects.get(form_id="F3").field_mapping == {"batch": "ignore"}
+    assert MetaLeadForm.objects.get(form_id="F4").field_mapping == {}
+    assert _form_req(MetaConnectCopyMappingView, "post", admin, "F4", {"to": "all"}).status_code == 400

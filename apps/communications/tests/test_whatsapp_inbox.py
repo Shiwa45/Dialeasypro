@@ -4,8 +4,8 @@ The WhatsApp inbox.
 A customer's reply used to be stored on the lead and seen only by whoever
 opened that lead's WhatsApp tab. These pin what the inbox adds:
 
-* every lead that has written in is a conversation, newest first; leads that
-  were only ever messaged (a bulk campaign) are not;
+* every lead with a WhatsApp message, sent or received, is a conversation,
+  newest first; `replied=1` keeps only those who wrote in;
 * unread is shared by the team and cleared when someone opens the thread;
 * agents see only their own leads' conversations, admins see all;
 * free text is offered only inside Meta's 24-hour window;
@@ -77,7 +77,7 @@ def _ids(response):
 # The list
 # ============================================================
 
-def test_only_leads_that_wrote_in_are_conversations_newest_first(admin, asha):
+def test_every_lead_with_a_message_is_a_conversation_newest_first(admin, asha):
     ravi = Lead.objects.create(name="Ravi", phone="+919812300001", assigned_to=asha)
     priya = Lead.objects.create(name="Priya", phone="+919812300002", assigned_to=asha)
     campaign_only = Lead.objects.create(name="Campaign", phone="+919812300003")
@@ -89,6 +89,11 @@ def test_only_leads_that_wrote_in_are_conversations_newest_first(admin, asha):
     response = _get(WhatsAppInboxView, admin)
 
     assert response.status_code == 200
+    # Sent-only conversations are listed too (a campaign or template with no
+    # reply yet); "Replied" keeps the ones who wrote in.
+    assert _ids(response) == [campaign_only.pk, priya.pk, ravi.pk]
+    assert response.data["results"][0]["window"]["open"] is False
+    response = _get(WhatsAppInboxView, admin, "?replied=1")
     assert _ids(response) == [priya.pk, ravi.pk]
     top = response.data["results"][0]
     assert top["last_message"]["direction"] == "outbound"

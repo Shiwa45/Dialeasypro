@@ -1129,6 +1129,35 @@ class WhatsAppAccountMakeDefaultView(APIView):
         return Response(WhatsAppConfigSerializer(config, context={"request": request}).data)
 
 
+class WhatsAppAccountReceiveSetupView(APIView):
+    """
+    POST /api/v1/comms/whatsapp/accounts/{id}/receive-setup/  {"app_secret"?}
+
+    Sets up the Meta webhook for this number so customer messages reach the
+    CRM (see communications/meta_webhook_setup.py).
+    """
+
+    permission_classes = [IsAuthenticatedAgent, IsTenantAdmin]
+
+    def post(self, request, pk):
+        from apps.communications.meta_webhook_setup import WebhookSetupError, connect_receiving
+
+        _require_whatsapp_feature(request)
+        config = _account_or_404(pk)
+        callback_url = request.build_absolute_uri("/api/v1/integrations/meta/whatsapp/")
+        try:
+            result = connect_receiving(config, callback_url, app_secret=str(request.data.get("app_secret") or ""))
+        except WebhookSetupError as exc:
+            return Response({"error": "receive_setup_failed", "message": str(exc)},
+                            status=status.HTTP_400_BAD_REQUEST)
+        _audit_account(request, config, f"Set up receiving WhatsApp messages on {config.label}")
+        config.refresh_from_db()
+        return Response({
+            **result,
+            "account": WhatsAppConfigSerializer(config, context={"request": request}).data,
+        })
+
+
 class WhatsAppAccountVerifyTokenView(APIView):
     """POST /api/v1/comms/whatsapp/accounts/{id}/webhook-token/ — see _rotate_verify_token."""
 

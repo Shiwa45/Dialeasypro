@@ -1,8 +1,9 @@
 """
 TeleCRM Backend — apps/communications/inbox.py
 
-The WhatsApp inbox: every lead who has written to one of the tenant's
-WhatsApp numbers, newest conversation first, with what is still unread.
+The WhatsApp inbox: every lead with a WhatsApp message — sent or received,
+on any of the tenant's numbers — newest conversation first, with what is
+still unread.
 
 Before this a customer's reply was stored on the lead and shown only to
 somebody who happened to open that lead's WhatsApp tab. Nothing listed the
@@ -11,8 +12,10 @@ leads that had written, nothing counted what was unread, and the live
 
 A conversation here is a LEAD, not a WhatsAppConversation row: those exist only
 for Meta Cloud numbers, and a lead's thread already spans every number and
-provider it has talked on. Leads that have only ever been messaged (a bulk
-campaign of ten thousand) are not conversations until the customer writes.
+provider it has talked on. A lead that has only been messaged (a template, a
+campaign) is a conversation too: a message the business sent that the inbox
+did not show looked like a message that was never sent. `replied=1` narrows
+the list to leads who have written back.
 
 Read state lives on the inbound message (`seen_at`) and is shared by the team:
 whoever opens the thread clears it for everyone, as in a shared mailbox.
@@ -49,11 +52,12 @@ def _visible_leads(agent):
 
 def conversations(agent, params=None):
     """
-    The inbox for `agent`: one row per lead that has written in, newest
+    The inbox for `agent`: one row per lead with any WhatsApp message, newest
     activity first.
 
     `params` (a QueryDict or dict) narrows it:
       unread=1        only conversations with unread messages
+      replied=1       only leads who have written in
       mine=1          only leads assigned to me
       unassigned=1    only leads with no owner
       agent=<id>      only leads assigned to this agent
@@ -85,7 +89,7 @@ def conversations(agent, params=None):
             wa_last_account=Subquery(last.values("account_id")[:1]),
             wa_last_template=Subquery(last.values("template__name")[:1]),
         )
-        .filter(wa_last_inbound_at__isnull=False)
+        .filter(wa_last_at__isnull=False)
         .select_related("assigned_to")
     )
 
@@ -94,6 +98,8 @@ def conversations(agent, params=None):
 
     if flag("unread"):
         qs = qs.filter(wa_unread__gt=0)
+    if flag("replied"):
+        qs = qs.filter(wa_last_inbound_at__isnull=False)
     if flag("mine"):
         qs = qs.filter(assigned_to=agent)
     if flag("unassigned"):

@@ -11,7 +11,7 @@ from apps.communications.views import (
     WhatsAppConfigView, WhatsAppConfigTestView,
     WhatsAppAccountListView, WhatsAppAccountDetailView, WhatsAppAccountTestView,
     WhatsAppAccountMakeDefaultView, WhatsAppAccountVerifyTokenView, WhatsAppSendersView,
-    WhatsAppAccountMetaNumbersView,
+    WhatsAppAccountMetaNumbersView, WhatsAppAccountReceiveSetupView,
     WhatsAppVerifyTokenView, WhatsAppConversationListView,
     WhatsAppInboxView, WhatsAppInboxSummaryView, WhatsAppInboxThreadView, WhatsAppInboxReadView,
     CampaignAudiencePreviewView,
@@ -31,6 +31,8 @@ urlpatterns = [
          name="api_wa_account_verify_token"),
     path("whatsapp/accounts/<int:pk>/meta-numbers/", WhatsAppAccountMetaNumbersView.as_view(),
          name="api_wa_account_meta_numbers"),
+    path("whatsapp/accounts/<int:pk>/receive-setup/", WhatsAppAccountReceiveSetupView.as_view(),
+         name="api_wa_account_receive_setup"),
     path("whatsapp/senders/", WhatsAppSendersView.as_view(), name="api_wa_senders"),
     # The inbox: leads who have written in, and what is unread.
     path("whatsapp/inbox/", WhatsAppInboxView.as_view(), name="api_wa_inbox"),

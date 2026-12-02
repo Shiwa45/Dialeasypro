@@ -92,8 +92,11 @@ class WhatsAppConfig(TimeStampedModel):
     # Receiving is a separate switch from sending: a tenant can be live on
     # outbound templates long before anyone points a Meta webhook at them, and
     # an inbound flood must never start just because sending was configured.
+    # On by default: off, every customer message Meta delivered was thrown
+    # away, and the switch lived on the Click-to-WhatsApp ads card where
+    # nobody setting up WhatsApp looked.
     inbound_enabled = models.BooleanField(
-        default=False, db_index=True,
+        default=True, db_index=True,
         help_text="Accept inbound WhatsApp webhooks from Meta for this tenant.",
     )
     create_leads_from_inbound = models.BooleanField(

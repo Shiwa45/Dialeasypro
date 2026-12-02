@@ -28,7 +28,7 @@ from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import APIException
-from rest_framework.parsers import MultiPartParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -883,7 +883,8 @@ class LeadNoteListCreateView(generics.ListCreateAPIView):
 
     permission_classes = [IsAuthenticatedAgent, IsNotReadOnly]
     serializer_class = LeadNoteSerializer
-    parser_classes = [MultiPartParser]
+    # The web sends a form (it may carry a file); the app sends JSON.
+    parser_classes = [JSONParser, MultiPartParser, FormParser]
 
     def get_queryset(self):
         assert_lead_visible(self.request.user, self.kwargs["lead_id"])

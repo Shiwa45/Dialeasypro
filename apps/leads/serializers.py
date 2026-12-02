@@ -180,7 +180,9 @@ class LeadNoteSerializer(serializers.ModelSerializer):
             "id", "lead", "agent", "agent_name", "agent_photo",
             "content", "is_pinned", "attachment", "created_at",
         ]
-        read_only_fields = ["id", "agent", "created_at"]
+        # The lead comes from the URL (/leads/{id}/notes/); neither client
+        # sends it in the body, so a writable `lead` made every note a 400.
+        read_only_fields = ["id", "lead", "agent", "created_at"]
 
     def get_agent_photo(self, obj):
         if obj.agent and obj.agent.profile_photo:

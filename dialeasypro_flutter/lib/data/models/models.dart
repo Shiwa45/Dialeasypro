@@ -139,6 +139,11 @@ class Lead {
   final List<String> tags;
   final String createdAt;
 
+  /// The sales campaign the lead belongs to (Leads → Campaigns on the web),
+  /// with its name and chip colour. Null when it is in no campaign.
+  final int? campaignId;
+  final String? campaignTitle, campaignColor;
+
   // ---- What the lead's calls came to (kept up to date by the server) ----
   /// Outcome of the most recent call that has one.
   final String? lastDispositionName;
@@ -178,6 +183,7 @@ class Lead {
     this.customFields = const [], this.customFieldsLoaded = false,
     this.lastDispositionName, this.lastDispositionCategory, this.lastCallConnected,
     this.lastDialedAt, this.dialAttempts = 0, this.connectedCalls = 0,
+    this.campaignId, this.campaignTitle, this.campaignColor,
   });
 
   factory Lead.fromJson(Map<String, dynamic> j) => Lead(
@@ -223,9 +229,35 @@ class Lead {
     // An older server has no counters: fall back to the contact count.
     dialAttempts: (j['dial_attempts'] as num?)?.toInt() ?? (j['contact_count'] as num?)?.toInt() ?? 0,
     connectedCalls: (j['connected_calls'] as num?)?.toInt() ?? 0,
+    campaignId: (j['campaign'] as num?)?.toInt(),
+    campaignTitle: j['campaign_title'] as String?,
+    campaignColor: j['campaign_color'] as String?,
   );
 
   String get initials => name.split(' ').map((n) => n.isNotEmpty ? n[0] : '').take(2).join().toUpperCase();
+}
+
+/// A sales campaign, as the leads filter lists it.
+class LeadCampaign {
+  final int id;
+  final String name, color;
+  final bool isActive;
+  /// The caller's leads in it (an agent sees only their own); null when the
+  /// server did not count.
+  final int? leadCount;
+
+  const LeadCampaign({
+    required this.id, required this.name, this.color = '#6366F1',
+    this.isActive = true, this.leadCount,
+  });
+
+  factory LeadCampaign.fromJson(Map<String, dynamic> j) => LeadCampaign(
+    id: (j['id'] as num?)?.toInt() ?? 0,
+    name: j['name'] as String? ?? '',
+    color: j['color'] as String? ?? '#6366F1',
+    isActive: j['is_active'] as bool? ?? true,
+    leadCount: ((j['stats'] as Map?)?['total'] as num?)?.toInt(),
+  );
 }
 
 class FollowUp {

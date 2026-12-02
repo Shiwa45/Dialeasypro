@@ -481,6 +481,10 @@ class CallQueue(TimeStampedModel):
         default=list, blank=True,
         help_text="Only leads having ANY of these tags.",
     )
+    filter_campaigns = models.JSONField(
+        default=list, blank=True,
+        help_text="Sales campaign ids (Leads → Campaigns): only leads in ANY of them.",
+    )
     only_unworked = models.BooleanField(
         default=False,
         help_text="If true, only serve leads that have never been worked "
@@ -567,6 +571,8 @@ class CallQueue(TimeStampedModel):
             for tag in self.filter_tags:
                 tag_q |= Q(tags__contains=tag)
             qs = qs.filter(tag_q)
+        if self.filter_campaigns:
+            qs = qs.filter(campaign_id__in=[int(c) for c in self.filter_campaigns])
         if self.only_unworked:
             qs = qs.filter(has_been_worked=False)
         if self.only_followup_due:

@@ -58,10 +58,12 @@ class LeadsService {
     int page = 1, int pageSize = 20,
     String? status, String? priority, String? source,
     String? search, String? assignedTo, bool? overdue,
-    bool? followupDueToday,
+    bool? followupDueToday, String? campaign,
   }) async {
     final r = await _dio.get('/leads/', queryParameters: {
       'page': page, 'page_size': pageSize,
+      // A campaign id, or 'none' for leads in no campaign.
+      if (campaign != null && campaign.isNotEmpty) 'campaign': campaign,
       if (status != null && status.isNotEmpty) 'status': status,
       if (priority != null && priority.isNotEmpty) 'priority': priority,
       if (source != null && source.isNotEmpty) 'source': source,
@@ -72,6 +74,23 @@ class LeadsService {
       'order_by': '-created_at',
     });
     return PaginatedResponse.fromJson(r.data, Lead.fromJson);
+  }
+
+  /// The campaigns this agent works (a member of, or holding leads in), with
+  /// a count of their own leads in each. Empty on an older server.
+  Future<List<LeadCampaign>> listCampaigns() async {
+    try {
+      final r = await _dio.get('/leads/campaigns/', queryParameters: {'include_archived': 'false'});
+      final data = r.data;
+      final rows = data is List ? data : (data is Map ? (data['results'] as List? ?? const []) : const []);
+      return [
+        for (final c in rows)
+          if (c is Map) LeadCampaign.fromJson(c.cast<String, dynamic>()),
+      ];
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return const [];
+      rethrow;
+    }
   }
 
   Future<Lead> getLead(int id) async => Lead.fromJson((await _dio.get('/leads/$id/')).data);

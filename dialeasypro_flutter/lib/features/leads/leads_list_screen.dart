@@ -15,22 +15,52 @@ import '../dialer/dialer_state.dart';
 // ─── Filter state ───────────────────────────────────────────
 class LeadsFilter {
   final String search, status, priority, source;
+  /// Campaign id, 'none' (leads in no campaign) or '' (any). The name is kept
+  /// alongside only to label the active-filter chip.
+  final String campaign, campaignLabel;
   final bool overdue;
   final int page;
 
   const LeadsFilter({
     this.search = '', this.status = '', this.priority = '', this.source = '',
+    this.campaign = '', this.campaignLabel = '',
     this.overdue = false, this.page = 1,
   });
 
-  LeadsFilter copyWith({String? search, String? status, String? priority, String? source, bool? overdue, int? page}) =>
+  LeadsFilter copyWith({String? search, String? status, String? priority, String? source,
+      String? campaign, String? campaignLabel, bool? overdue, int? page}) =>
       LeadsFilter(
         search: search ?? this.search, status: status ?? this.status,
         priority: priority ?? this.priority, source: source ?? this.source,
+        campaign: campaign ?? this.campaign, campaignLabel: campaignLabel ?? this.campaignLabel,
         overdue: overdue ?? this.overdue, page: page ?? this.page,
       );
 
-  bool get hasActive => search.isNotEmpty || status.isNotEmpty || priority.isNotEmpty || source.isNotEmpty || overdue;
+  bool get hasActive => search.isNotEmpty || status.isNotEmpty || priority.isNotEmpty
+      || source.isNotEmpty || campaign.isNotEmpty || overdue;
+
+  // A family provider keys on this: two equal filters must be the same key,
+  // or every rebuild would start a new request.
+  @override
+  bool operator ==(Object o) => o is LeadsFilter && o.search == search && o.status == status
+      && o.priority == priority && o.source == source && o.campaign == campaign
+      && o.overdue == overdue && o.page == page;
+
+  @override
+  int get hashCode => Object.hash(search, status, priority, source, campaign, overdue, page);
+}
+
+/// The agent's campaigns, for the filter sheet. Kept for the session (the
+/// list rarely changes) and refreshed on pull-to-refresh of the leads list.
+final leadCampaignsProvider = FutureProvider<List<LeadCampaign>>(
+  (ref) => LeadsService.instance.listCampaigns(),
+);
+
+/// A campaign's chip colour ('#RRGGBB'), with a fallback for anything odd.
+Color campaignColor(String? hex) {
+  final h = (hex ?? '').replaceFirst('#', '');
+  final v = h.length == 6 ? int.tryParse(h, radix: 16) : null;
+  return v == null ? const Color(0xFF6366F1) : Color(0xFF000000 | v);
 }
 
 final leadsFilterProvider = StateProvider.autoDispose((_) => const LeadsFilter());
@@ -42,6 +72,7 @@ final leadsListProvider = FutureProvider.autoDispose.family<PaginatedResponse<Le
     priority: f.priority.isEmpty ? null : f.priority,
     source: f.source.isEmpty ? null : f.source,
     overdue: f.overdue ? true : null,
+    campaign: f.campaign.isEmpty ? null : f.campaign,
   ),
 );
 
@@ -216,7 +247,10 @@ class _LeadsListScreenState extends ConsumerState<LeadsListScreen> {
                       : () => context.push('/leads/new'),
                 )
               : BrutalRefreshIndicator(
-                  onRefresh: () async => ref.invalidate(leadsListProvider(filter)),
+                  onRefresh: () async {
+                    ref.invalidate(leadCampaignsProvider);
+                    ref.invalidate(leadsListProvider(filter));
+                  },
                   child: ListView.builder(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
                     itemCount: res.results.length + (res.totalPages > 1 ? 1 : 0),
@@ -278,7 +312,9 @@ class _LeadsListScreenState extends ConsumerState<LeadsListScreen> {
       builder: (ctx) => _FilterSheet(
         current: current,
         onApply: (f) {
-          ref.read(leadsFilterProvider.notifier).state = f;
+          // New filters start from the first page: page 4 of the old list
+          // may not exist in the new one.
+          ref.read(leadsFilterProvider.notifier).state = f.copyWith(page: 1);
           Navigator.pop(ctx);
         },
       ),
@@ -355,6 +391,17 @@ class _LeadTile extends StatelessWidget {
               Flexible(
                 child: TagChip(label: lead.sourceDisplay, backgroundColor: AppColors.greyLight),
               ),
+              if (lead.campaignTitle != null && lead.campaignTitle!.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: TagChip(
+                    label: lead.campaignTitle!,
+                    icon: Icons.campaign_outlined,
+                    backgroundColor: campaignColor(lead.campaignColor).withOpacity(0.14),
+                    textColor: campaignColor(lead.campaignColor),
+                  ),
+                ),
+              ],
               const SizedBox(width: 6),
               PriorityBadge(priority: lead.priority),
               if (lead.isDnd) ...[
@@ -414,16 +461,16 @@ class _LeadTile extends StatelessWidget {
 }
 
 // ─── Filter Sheet ───────────────────────────────────────────
-class _FilterSheet extends StatefulWidget {
+class _FilterSheet extends ConsumerStatefulWidget {
   final LeadsFilter current;
   final ValueChanged<LeadsFilter> onApply;
   const _FilterSheet({required this.current, required this.onApply});
 
   @override
-  State<_FilterSheet> createState() => _FilterSheetState();
+  ConsumerState<_FilterSheet> createState() => _FilterSheetState();
 }
 
-class _FilterSheetState extends State<_FilterSheet> {
+class _FilterSheetState extends ConsumerState<_FilterSheet> {
   late LeadsFilter _f;
 
   @override
@@ -451,9 +498,46 @@ class _FilterSheetState extends State<_FilterSheet> {
     );
   }
 
+  /// CAMPAIGN: Any is no chip selected; then "No campaign" and each campaign
+  /// the agent works. Hidden when there are none (or the server is older).
+  List<Widget> _campaignSection() {
+    final async = ref.watch(leadCampaignsProvider);
+    final list = async.valueOrNull ?? const <LeadCampaign>[];
+    if (async.isLoading && list.isEmpty) {
+      return const [
+        Text('CAMPAIGN', style: AppTextStyles.label),
+        SizedBox(height: 8),
+        LinearProgressIndicator(minHeight: 2),
+        SizedBox(height: 16),
+      ];
+    }
+    // Keep a selected campaign visible even if it has since been archived.
+    final selectedMissing = _f.campaign.isNotEmpty && _f.campaign != 'none'
+        && !list.any((c) => '${c.id}' == _f.campaign);
+    if (list.isEmpty && !selectedMissing && _f.campaign.isEmpty) return const [];
+
+    void pick(String value, String label) => _f = _f.copyWith(
+          campaign: value, campaignLabel: value.isEmpty ? '' : label);
+
+    return [
+      const Text('CAMPAIGN', style: AppTextStyles.label),
+      const SizedBox(height: 8),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final c in list)
+          _option(c.leadCount == null ? c.name : '${c.name} (${c.leadCount})', '${c.id}', _f.campaign,
+              (v) => pick(v, c.name)),
+        if (selectedMissing)
+          _option(_f.campaignLabel.isEmpty ? 'Campaign' : _f.campaignLabel, _f.campaign, _f.campaign,
+              (v) => pick(v, _f.campaignLabel)),
+        _option('No campaign', 'none', _f.campaign, (v) => pick(v, 'No campaign')),
+      ]),
+      const SizedBox(height: 16),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
@@ -470,11 +554,11 @@ class _FilterSheetState extends State<_FilterSheet> {
           _option(e.value, e.key, _f.status, (v) => _f = _f.copyWith(status: v))
         ).toList()),
         const SizedBox(height: 16),
+        ..._campaignSection(),
         const Text('PRIORITY', style: AppTextStyles.label),
         const SizedBox(height: 8),
         Wrap(spacing: 6, children: [
           _option('🔥 Hot', 'hot', _f.priority, (v) => _f = _f.copyWith(priority: v)),
-          _option('Hot', 'hot', _f.priority, (v) => _f = _f.copyWith(priority: v)),
           _option('Warm', 'warm', _f.priority, (v) => _f = _f.copyWith(priority: v)),
           _option('Cold', 'cold', _f.priority, (v) => _f = _f.copyWith(priority: v)),
         ]),
@@ -531,6 +615,14 @@ class _ActiveFiltersBar extends ConsumerWidget {
             if (filter.priority.isNotEmpty) Padding(
               padding: const EdgeInsets.only(left: 6),
               child: TagChip(label: filter.priority, backgroundColor: AppColors.black, textColor: AppColors.white),
+            ),
+            if (filter.campaign.isNotEmpty) Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: TagChip(
+                label: filter.campaignLabel.isEmpty ? 'Campaign' : filter.campaignLabel,
+                icon: Icons.campaign_outlined,
+                backgroundColor: AppColors.black, textColor: AppColors.white,
+              ),
             ),
             if (filter.overdue) const Padding(
               padding: EdgeInsets.only(left: 6),

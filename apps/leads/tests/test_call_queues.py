@@ -229,3 +229,53 @@ def test_existing_queues_are_cleaned_by_the_migration(asha):
     q.refresh_from_db()
     assert q.filter_statuses == ["new"] and q.filter_sources == ["manual"]
     assert q.filter_priorities == ["hot"] and q.filter_tags == ["vip"] and q.lock_ttl_minutes == 30  # back to the default
+
+
+# ============================================================
+# Campaign filter
+# ============================================================
+
+def test_a_queue_can_be_limited_to_campaigns(admin, asha):
+    from apps.leads.models import Campaign
+
+    diwali = Campaign.objects.create(name="Diwali")
+    expo = Campaign.objects.create(name="Expo")
+    in_diwali = leads(asha, 2, campaign=diwali)
+    leads(asha, 1, campaign=expo)
+    Lead.objects.create(name="Loose", phone="+919800000999", assigned_to=asha)
+
+    r = _create(admin, agent_ids=[asha.pk], filter_campaigns=[diwali.pk, str(diwali.pk)])
+    assert r.status_code == 201, r.data
+    assert r.data["filter_campaigns"] == [diwali.pk]
+    assert r.data["campaigns"] == [{"id": diwali.pk, "name": "Diwali", "color": diwali.color, "is_active": True}]
+    assert r.data["waiting"] == 2
+
+    q = CallQueue.objects.get(pk=r.data["id"])
+    assert pull(asha, q).data["lead"]["id"] == in_diwali[0].pk
+
+    r = call(lv.CallQueueDetailView, "patch", admin, {"filter_campaigns": [diwali.pk, expo.pk]}, pk=q.pk)
+    assert r.status_code == 200 and r.data["waiting"] == 3 - 1  # one Diwali lead is checked out
+
+
+@pytest.mark.parametrize("bad", [[999], ["abc"], "1", [True]])
+def test_unknown_campaigns_are_refused(admin, asha, bad):
+    assert _create(admin, agent_ids=[asha.pk], filter_campaigns=bad).status_code == 400
+
+
+def test_deleting_a_campaign_updates_its_queues(admin, asha):
+    from apps.leads.campaigns import CampaignDetailView
+    from apps.leads.models import Campaign
+
+    a = Campaign.objects.create(name="A")
+    b = Campaign.objects.create(name="B")
+    both = queue_for(asha, name="Both", filter_campaigns=[a.pk, b.pk])
+    only_a = queue_for(asha, name="Only A", filter_campaigns=[a.pk])
+    other = queue_for(asha, name="Other", filter_campaigns=[b.pk])
+
+    assert call(CampaignDetailView, "delete", admin, pk=a.pk).status_code == 204
+    for q in (both, only_a, other):
+        q.refresh_from_db()
+    assert both.filter_campaigns == [b.pk] and both.is_active
+    # Left with no campaign, it is switched off instead of serving every lead.
+    assert only_a.filter_campaigns == [] and not only_a.is_active
+    assert other.filter_campaigns == [b.pk] and other.is_active

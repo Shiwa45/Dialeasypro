@@ -668,6 +668,8 @@ class CallQueueSerializer(serializers.ModelSerializer):
     )
     agents = serializers.SerializerMethodField(read_only=True)
     created_by_name = serializers.CharField(source="created_by.name", read_only=True)
+    # The campaigns in filter_campaigns, named, for the queue cards.
+    campaigns = serializers.SerializerMethodField(read_only=True)
     # Live load for the admin screen (see CallQueue.load).
     waiting = serializers.SerializerMethodField(read_only=True)
     checked_out = serializers.SerializerMethodField(read_only=True)
@@ -681,6 +683,7 @@ class CallQueueSerializer(serializers.ModelSerializer):
         fields = [
             "id", "name", "description", "is_active",
             "filter_statuses", "filter_priorities", "filter_sources", "filter_tags",
+            "filter_campaigns", "campaigns",
             "only_unworked", "only_followup_due", "exclude_dnd",
             "order_by", "mode", "redial_cooldown_hours", "lock_ttl_minutes",
             "agent_ids", "agents", "created_by_name", "created_at",
@@ -756,6 +759,40 @@ class CallQueueSerializer(serializers.ModelSerializer):
         if not isinstance(value, list) or any(not isinstance(t, str) for t in value):
             raise serializers.ValidationError("Tags must be a list of words.")
         return [t.strip() for t in value if t.strip()]
+
+    def validate_filter_campaigns(self, value):
+        from apps.leads.models import Campaign
+
+        if not isinstance(value, list):
+            raise serializers.ValidationError("Send a list of campaign ids.")
+        ids = []
+        for v in value:
+            if isinstance(v, bool):
+                raise serializers.ValidationError(f"Unknown campaign: {v}.")
+            try:
+                pk = int(v)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError(f"Unknown campaign: {v}.")
+            if pk not in ids:
+                ids.append(pk)
+        found = set(Campaign.objects.filter(pk__in=ids).values_list("pk", flat=True))
+        missing = [i for i in ids if i not in found]
+        if missing:
+            raise serializers.ValidationError(f"Unknown campaign: {', '.join(map(str, missing))}.")
+        return ids
+
+    def get_campaigns(self, obj) -> list[dict]:
+        from apps.leads.models import Campaign
+
+        ids = obj.filter_campaigns or []
+        if not ids:
+            return []
+        rows = {c.pk: c for c in Campaign.objects.filter(pk__in=ids)}
+        # A deleted campaign simply drops out of the list.
+        return [
+            {"id": rows[i].pk, "name": rows[i].name, "color": rows[i].color, "is_active": rows[i].is_active}
+            for i in ids if i in rows
+        ]
 
     def validate_agent_ids(self, value):
         from apps.authentication.models import Agent

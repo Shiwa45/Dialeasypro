@@ -204,7 +204,20 @@ class CampaignDetailView(generics.RetrieveUpdateDestroyAPIView):
     def perform_destroy(self, instance):
         # Leads stay; they just lose the campaign. Facebook forms mapped to
         # it go back to no campaign (SET_NULL on both).
+        from apps.leads.models import CallQueue
+
+        pk = instance.pk
         instance.delete()
+        # Call queues limited to it drop it. One left with no campaign at all
+        # is switched off rather than left to serve every lead.
+        for q in CallQueue.objects.filter(filter_campaigns__contains=[pk]):
+            q.filter_campaigns = [c for c in q.filter_campaigns if int(c) != pk]
+            fields = ["filter_campaigns", "updated_at"]
+            if not q.filter_campaigns and q.is_active:
+                q.is_active = False
+                fields.append("is_active")
+                q.release_locks()
+            q.save(update_fields=fields)
 
 
 class BulkCampaignSerializer(serializers.Serializer):

@@ -63,6 +63,22 @@ def _call(method, url, *, params=None, headers=None, what=""):
     return data if isinstance(data, dict) else {}
 
 
+def _known_secrets(account, app_id: str) -> list[str]:
+    """Saved App secrets worth trying for `app_id`, most likely first."""
+    from apps.communications.models import WhatsAppConfig
+
+    own = (account.credentials or {}).get("app_secret", "")
+    same_app, others = [], []
+    for other in WhatsAppConfig.objects.filter(provider="meta_cloud").exclude(pk=account.pk):
+        oc = other.credentials or {}
+        secret = oc.get("app_secret", "")
+        if not secret:
+            continue
+        (same_app if oc.get("app_id") == app_id else others).append(secret)
+    ordered = ([own] if own else []) + same_app + others
+    return list(dict.fromkeys(ordered))[:6]
+
+
 def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> dict:
     """
     Point the number's Meta app webhook at this workspace and subscribe its
@@ -83,12 +99,7 @@ def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> di
     if not callback_url.startswith("https://"):
         raise WebhookSetupError("Meta only calls an HTTPS address. Open the CRM over https and try again.")
 
-    app_secret = (app_secret or "").strip() or creds.get("app_secret", "")
-    if not app_secret:
-        raise WebhookSetupError(
-            "Paste your Meta app's App secret (Meta app → App settings → Basic → App secret → Show). "
-            "Meta signs every message with it, and the CRM needs it to accept them."
-        )
+    given = (app_secret or "").strip()
 
     version = _version(account)
     base = f"https://graph.facebook.com/{version}"
@@ -100,31 +111,57 @@ def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> di
     if not app_id:
         raise WebhookSetupError("Meta did not say which app this access token belongs to.")
 
-    # Save first: Meta checks the callback (verify token) while subscribing,
-    # and the first messages may arrive the moment it is done.
+    # The App secret belongs to the Meta APP, not to the number: every number
+    # whose token comes from the same app shares it. So a second number needs
+    # no secret of its own — the one already saved for that app is reused
+    # (and, for numbers set up before the app id was recorded, each saved
+    # secret is tried in turn; Meta accepts only the right one).
+    candidates = [given] if given else _known_secrets(account, app_id)
+    if not candidates:
+        raise WebhookSetupError(
+            "Paste your Meta app's App secret (Meta app → App settings → Basic → App secret → Show). "
+            "Meta signs every message with it, and the CRM needs it to accept them."
+        )
+
+    # Save the verify token first: Meta checks the callback with it while
+    # subscribing. The app secret is saved only once Meta has accepted it —
+    # a wrong one used to stay saved, and the screen then hid the field to
+    # replace it.
     verify_token = creds.get("verify_token") or secrets.token_urlsafe(24)
-    creds.update({"app_secret": app_secret, "verify_token": verify_token})
+    creds["verify_token"] = verify_token
     account.credentials = creds
     account.inbound_enabled = True
     account.save(update_fields=["credentials", "inbound_enabled", "updated_at"])
 
     # 2. The app's WhatsApp webhook.
-    try:
-        _call("POST", f"{base}/{app_id}/subscriptions", params={
-            "object": "whatsapp_business_account",
-            "callback_url": callback_url,
-            "verify_token": verify_token,
-            "fields": ",".join(FIELDS),
-            "include_values": "true",
-            "access_token": f"{app_id}|{app_secret}",
-        }, what="the webhook")
-    except WebhookSetupError as exc:
-        if "access token" in str(exc).lower() or "oauth" in str(exc).lower():
-            raise WebhookSetupError(
-                "Meta did not accept the App secret. It must be the secret of the same Meta app "
-                f"(ID {app_id}) the access token was created in."
-            ) from exc
-        raise
+    app_secret = None
+    for candidate in candidates:
+        try:
+            _call("POST", f"{base}/{app_id}/subscriptions", params={
+                "object": "whatsapp_business_account",
+                "callback_url": callback_url,
+                "verify_token": verify_token,
+                "fields": ",".join(FIELDS),
+                "include_values": "true",
+                "access_token": f"{app_id}|{candidate}",
+            }, what="the webhook")
+        except WebhookSetupError as exc:
+            if "access token" in str(exc).lower() or "oauth" in str(exc).lower():
+                continue  # not this app's secret
+            raise
+        app_secret = candidate
+        break
+    if app_secret is None:
+        raise WebhookSetupError(
+            "Meta did not accept the App secret. It must be the secret of the same Meta app "
+            f"(ID {app_id}) the access token was created in."
+            + ("" if given else " Paste that app's secret here.")
+        )
+
+    creds["app_secret"] = app_secret
+    creds["app_id"] = app_id
+    account.credentials = creds
+    account.save(update_fields=["credentials", "updated_at"])
 
     # 3. The WhatsApp Business Account sends its events to that app.
     _call("POST", f"{base}/{waba}/subscribed_apps", headers=bearer, what="subscribing the WhatsApp Business Account")
@@ -136,6 +173,7 @@ def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> di
             continue
         oc = dict(other.credentials or {})
         oc.setdefault("app_secret", app_secret)
+        oc.setdefault("app_id", app_id)
         oc.setdefault("verify_token", verify_token)
         other.credentials = oc
         other.inbound_enabled = True

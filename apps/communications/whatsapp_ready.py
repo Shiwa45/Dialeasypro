@@ -32,7 +32,8 @@ NOT_CONNECTED = {
 NOT_CONNECTED_REASON = "WhatsApp is not connected — nothing was sent."
 
 # Lead fields a template variable can be filled from. "custom:<key>" is also
-# accepted for any custom field.
+# accepted for any custom field, and "text:<words>" for fixed text that is the
+# same for every lead (a company name, an offer, a link).
 LEAD_VARIABLE_FIELDS = {
     "name": "Lead name",
     "first_name": "First name",
@@ -67,9 +68,16 @@ def placeholder_numbers(text: str) -> list[int]:
     return sorted({int(n) for n in PLACEHOLDER_RE.findall(text or "")})
 
 
+TEXT_PREFIX = "text:"
+#: Longest fixed text a variable may hold (Meta caps a body parameter well above this).
+TEXT_MAX = 500
+
+
 def is_valid_field(field: str) -> bool:
     if field in LEAD_VARIABLE_FIELDS:
         return True
+    if field.startswith(TEXT_PREFIX):
+        return bool(field[len(TEXT_PREFIX):].strip())
     return field.startswith("custom:") and len(field) > len("custom:")
 
 
@@ -85,6 +93,8 @@ def lead_value(lead, field: str) -> str:
     """The text a variable mapped to `field` becomes for this lead."""
     if not field:
         return ""
+    if field.startswith(TEXT_PREFIX):
+        return field[len(TEXT_PREFIX):].strip()
     if field == "first_name":
         return (lead.name or "").strip().split(" ")[0] if lead.name else ""
     if field in ("agent_name", "agent_phone"):

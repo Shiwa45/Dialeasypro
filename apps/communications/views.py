@@ -968,6 +968,12 @@ class WhatsAppAccountListView(APIView):
             shared = {k: v for k, v in (source.credentials or {}).items()
                       if k in SAME_ACCOUNT_CREDENTIALS and v}
             data["credentials"] = {**shared, "phone_number_id": pnid}
+            # A number in ANOTHER WhatsApp Business Account whose token is the
+            # same (one system user given both accounts): reuse the token and
+            # app secret, but keep the new account's id.
+            other_waba = str((request.data.get("credentials") or {}).get("business_account_id") or "").strip()
+            if other_waba:
+                data["credentials"]["business_account_id"] = other_waba
             data["provider"] = "meta_cloud"
             for field in SAME_ACCOUNT_SETTINGS:
                 data.setdefault(field, getattr(source, f"{field}_id" if field == "inbound_assign_to" else field))

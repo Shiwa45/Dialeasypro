@@ -95,10 +95,12 @@ def test_it_sets_up_the_webhook_and_switches_receiving_on(admin):
 
 def test_it_asks_for_the_app_secret_when_none_is_saved(admin):
     acct = _account()
-    with patch("apps.communications.meta_webhook_setup.requests.request") as req:
+    fake, calls = _meta()
+    with patch("apps.communications.meta_webhook_setup.requests.request", side_effect=fake):
         r = _post(admin, acct)
     assert r.status_code == 400 and "App secret" in r.data["message"]
-    assert not req.called
+    # It only asked Meta which app the token is from; nothing was changed there.
+    assert [c[1].rsplit("/", 1)[-1] for c in calls] == ["app"]
 
 
 def test_a_wrong_app_secret_is_explained(admin):
@@ -122,3 +124,62 @@ def test_new_numbers_receive_by_default():
     acct = WhatsAppConfig(label="New", provider="meta_cloud", credentials={"phone_number_id": "p9"})
     acct.save()
     assert acct.inbound_enabled
+
+
+def test_a_rejected_app_secret_is_not_kept(admin):
+    acct = _account()
+    fake, _ = _meta(app_error="Invalid OAuth access token - Cannot parse access token")
+    with patch("apps.communications.meta_webhook_setup.requests.request", side_effect=fake):
+        assert _post(admin, acct, {"app_secret": "wrong"}).status_code == 400
+    acct.refresh_from_db()
+    assert "app_secret" not in acct.credentials
+    # A corrected secret then goes through.
+    fake, _ = _meta()
+    with patch("apps.communications.meta_webhook_setup.requests.request", side_effect=fake):
+        assert _post(admin, acct, {"app_secret": "right"}).status_code == 200
+    acct.refresh_from_db()
+    assert acct.credentials["app_secret"] == "right"
+
+
+def test_a_second_number_on_the_same_app_reuses_the_saved_secret(admin):
+    first = _account("Sales", waba="W1")
+    fake, _ = _meta()
+    with patch("apps.communications.meta_webhook_setup.requests.request", side_effect=fake):
+        assert _post(admin, first, {"app_secret": "s3cret"}).status_code == 200
+    first.refresh_from_db()
+    assert first.credentials["app_id"] == "APP1"
+
+    # Another WhatsApp Business Account, token from the same Meta app: no secret pasted.
+    second = _account("Support", waba="W2")
+    fake, calls = _meta()
+    with patch("apps.communications.meta_webhook_setup.requests.request", side_effect=fake):
+        r = _post(admin, second)
+    assert r.status_code == 200, r.data
+    sub = next(c for c in calls if c[1].endswith("/APP1/subscriptions"))
+    assert sub[2]["access_token"] == "APP1|s3cret"
+    assert any(c[1].endswith("/W2/subscribed_apps") for c in calls)
+    second.refresh_from_db()
+    assert second.inbound_enabled and second.credentials["app_secret"] == "s3cret"
+
+
+def test_saved_secrets_are_tried_until_meta_accepts_one(admin):
+    _account("Old", waba="W9", app_secret="other-app-secret")
+    _account("Mine", waba="W8", app_secret="right")
+    target = _account("New", waba="W1")
+    tried = []
+
+    def fake(method, url, params=None, headers=None, timeout=None):
+        if url.endswith("/app"):
+            return _resp({"id": "APP1"})
+        if url.endswith("/APP1/subscriptions"):
+            tried.append(params["access_token"])
+            ok = params["access_token"] == "APP1|right"
+            return _resp({"success": True} if ok else {"error": {"message": "Invalid OAuth access token"}}, 200 if ok else 400)
+        return _resp({"success": True})
+
+    with patch("apps.communications.meta_webhook_setup.requests.request", side_effect=fake):
+        r = _post(admin, target)
+    assert r.status_code == 200, r.data
+    assert "APP1|right" in tried
+    target.refresh_from_db()
+    assert target.credentials["app_secret"] == "right"

@@ -518,6 +518,18 @@ def test_adding_another_number_of_a_connected_account_copies_its_credentials(adm
     assert support.inbound_enabled and not support.is_active
 
 
+def test_a_number_in_another_business_account_can_reuse_the_token(admin):
+    sales = _waba_number("Sales", "p1", inbound_enabled=True)
+    response = _call(WhatsAppAccountListView, "post", admin, {
+        "label": "Easyian", "copy_credentials_from": sales.pk,
+        "credentials": {"phone_number_id": "p9", "business_account_id": "WABA2"},
+    }, features=(FeatureKey.WHATSAPP_MULTI_PROVIDER,))
+    assert response.status_code == 201, response.data
+    other = WhatsAppConfig.objects.get(label="Easyian")
+    assert other.credentials["access_token"] == "tok" and other.credentials["app_secret"] == "sec"
+    assert other.phone_number_id == "p9" and other.business_account_id == "WABA2"
+
+
 def test_copying_needs_the_new_numbers_id(admin):
     sales = _waba_number("Sales", "p1")
     response = _call(WhatsAppAccountListView, "post", admin, {

@@ -157,6 +157,23 @@ def _list_meta(account) -> list[dict]:
     return items
 
 
+def _saved_mapping(name: str, language: str, *, exclude_pk=None) -> dict:
+    """
+    The variable mapping last saved in the CRM for a template of this name and
+    language, on any number. A template that comes back from Meta as a new row
+    — the number was moved to another WhatsApp Business Account, or the row was
+    removed and synced again — used to arrive with every variable unmapped, as
+    if the mapping had been wiped by the sync.
+    """
+    from apps.communications.models import WhatsAppTemplate
+
+    donors = WhatsAppTemplate.objects.filter(name=name, language=language).exclude(variable_mapping={})
+    if exclude_pk is not None:
+        donors = donors.exclude(pk=exclude_pk)
+    donor = donors.order_by("-updated_at").first()
+    return dict(donor.variable_mapping) if donor is not None else {}
+
+
 def pull(account) -> dict:
     """
     Bring the WABA's templates into the CRM. Matching is by Meta's template
@@ -187,11 +204,17 @@ def pull(account) -> dict:
         if existing is None:
             WhatsAppTemplate.objects.create(
                 account=account, name=name[:100], language=language, provider="meta_cloud",
-                last_synced_at=now, **fields,
+                last_synced_at=now, variable_mapping=_saved_mapping(name, language), **fields,
             )
             counts["created"] += 1
             continue
+        # The CRM's own fields (variable mapping, media link, active switch)
+        # are never taken from Meta; only Meta's fields below are compared.
         changed = {k: v for k, v in fields.items() if getattr(existing, k) != v}
+        if not existing.variable_mapping:
+            inherited = _saved_mapping(name, language, exclude_pk=existing.pk)
+            if inherited:
+                changed["variable_mapping"] = inherited
         if not existing.is_active and fields["status"] != "disabled":
             changed["is_active"] = True
         if existing.provider != "meta_cloud":
@@ -243,6 +266,9 @@ def _examples(template) -> list[str]:
     out = []
     for n in placeholder_numbers(template.body_text):
         field = (template.variable_mapping or {}).get(str(n), "")
+        if field.startswith("text:") and field[5:].strip():
+            out.append(field[5:].strip()[:60])  # fixed text is its own example
+            continue
         out.append(_SAMPLES.get(field.split(":")[-1], f"sample{n}"))
     return out
 

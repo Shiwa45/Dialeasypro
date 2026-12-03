@@ -241,3 +241,46 @@ def test_the_same_name_in_two_languages_is_allowed(admin):
     r = _req(WhatsAppTemplateListView, "post", admin, {"account": acct.pk, "name": "hello", "language": "hi",
                                                       "body_text": "x"})
     assert r.status_code == 400
+
+
+# ---- Mappings survive the sync; fixed text as a variable ----
+
+def test_a_template_that_comes_back_as_a_new_row_keeps_its_mapping(admin):
+    old = _account("Old", waba="W0")
+    WhatsAppTemplate.objects.create(account=old, name="welcome_offer", language="en_US", provider="meta_cloud",
+                                    body_text="Hi {{1}}, 20% off", status="approved", meta_template_id="999",
+                                    variable_mapping={"1": "text:Easyian"})
+    # The number moved to another WhatsApp Business Account: Meta now lists
+    # the template under a new id, so the sync files a new row.
+    new = _account("New", waba="W1")
+    with patch("apps.communications.meta_templates.requests.request",
+               FakeGraph({("GET", "W1/message_templates"): META_LIST})):
+        meta_templates.pull(new)
+    fresh = WhatsAppTemplate.objects.get(meta_template_id="111")
+    assert fresh.account == new and fresh.variable_mapping == {"1": "text:Easyian"}
+    # Another sync changes nothing about it.
+    with patch("apps.communications.meta_templates.requests.request",
+               FakeGraph({("GET", "W1/message_templates"): META_LIST})):
+        meta_templates.pull(new)
+    fresh.refresh_from_db()
+    assert fresh.variable_mapping == {"1": "text:Easyian"}
+
+
+def test_fixed_text_can_fill_a_variable(admin):
+    from apps.communications.whatsapp_ready import template_values, unmapped_placeholders
+    from apps.leads.models import Lead
+
+    acct = _account()
+    tpl = WhatsAppTemplate.objects.create(account=acct, name="event_reminder", language="en",
+                                          provider="meta_cloud", body_text="Hi {{1}}, see you at {{2}}",
+                                          status="approved")
+    r = _req(WhatsAppTemplateDetailView, "patch", admin,
+             {"variable_mapping": {"1": "first_name", "2": "text:  Hotel Taj, Noida  "}}, pk=tpl.pk)
+    assert r.status_code == 200, r.data
+    tpl.refresh_from_db()
+    assert unmapped_placeholders(tpl) == []
+    lead = Lead.objects.create(name="Ravi Kumar", phone="+919800000111")
+    assert template_values(tpl, lead) == ["Ravi", "Hotel Taj, Noida"]
+    # Empty text is not a mapping.
+    r = _req(WhatsAppTemplateDetailView, "patch", admin, {"variable_mapping": {"2": "text:   "}}, pk=tpl.pk)
+    assert r.status_code == 400

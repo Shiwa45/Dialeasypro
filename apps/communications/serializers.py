@@ -287,7 +287,9 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
         return unmapped_placeholders(obj)
 
     def validate_variable_mapping(self, value):
-        from apps.communications.whatsapp_ready import LEAD_VARIABLE_FIELDS, is_valid_field
+        from apps.communications.whatsapp_ready import (
+            LEAD_VARIABLE_FIELDS, TEXT_MAX, TEXT_PREFIX, is_valid_field,
+        )
 
         if value in (None, ""):
             return {}
@@ -300,10 +302,15 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
             field = str(field or "").strip()
             if not field:
                 continue  # an unmapped row in the form
+            if field.startswith(TEXT_PREFIX) and len(field) - len(TEXT_PREFIX) > TEXT_MAX:
+                raise serializers.ValidationError(
+                    f"The text for {{{{{key}}}}} is longer than {TEXT_MAX} characters."
+                )
             if not is_valid_field(field):
                 allowed = ", ".join(LEAD_VARIABLE_FIELDS)
                 raise serializers.ValidationError(
-                    f'"{field}" is not a lead field. Use one of: {allowed}, or custom:<field key>.'
+                    f'"{field}" is not a lead field. Use one of: {allowed}, custom:<field key>, '
+                    f"or text:<your text>."
                 )
             cleaned[str(int(key))] = field
         return cleaned

@@ -126,3 +126,92 @@ def template_values(template, lead) -> list[str]:
         return []
     mapping = template.variable_mapping or {}
     return [lead_value(lead, str(mapping.get(str(i), "") or "")) for i in range(1, max(numbers) + 1)]
+
+
+# ============================================================
+# Values as Meta will accept them (bulk campaigns)
+# ============================================================
+#
+# Meta refuses a template message, per recipient, when a body parameter is
+# empty ("Parameter text cannot be empty") or holds a new line, a tab or more
+# than four spaces in a row (#132018). A lead with no city, or a requirement
+# typed over two lines, made that lead's message fail with Meta's code and
+# nothing in the CRM said which field was the problem.
+
+PARAM_MAX = 1000
+
+
+class MissingValue(Exception):
+    """A {{N}} has nothing to send for this lead. The message says what to do."""
+
+
+def field_label(field: str) -> str:
+    if field.startswith("custom:"):
+        return f'custom field "{field[7:]}"'
+    if field.startswith(TEXT_PREFIX):
+        return "fixed text"
+    return LEAD_VARIABLE_FIELDS.get(field, field).lower()
+
+
+def clean_param(value) -> str:
+    """One line, no tabs, at most three spaces in a row, trimmed."""
+    text = re.sub(r"[\r\n\t]+", " ", str(value or ""))
+    text = re.sub(r" {4,}", "   ", text).strip()
+    return text[:PARAM_MAX]
+
+
+def clean_fallbacks(raw) -> dict:
+    """{"2": "your city"} with blanks dropped; keys are placeholder numbers."""
+    out = {}
+    for key, value in (raw or {}).items() if isinstance(raw, dict) else []:
+        key = str(key).strip()
+        value = clean_param(value)
+        if key.isdigit() and value:
+            out[key] = value[:200]
+    return out
+
+
+def send_values(template, lead, fallbacks=None) -> list[str]:
+    """
+    The values for {{1}}..{{N}} exactly as they will be sent: the lead's
+    mapped field, cleaned, else the campaign's "if empty" text. Raises
+    MissingValue when a used placeholder would still be empty.
+    """
+    numbers = placeholder_numbers(template.body_text)
+    if not numbers:
+        return []
+    mapping = template.variable_mapping or {}
+    fallbacks = fallbacks or {}
+    used = set(numbers)
+    values = []
+    for i in range(1, max(numbers) + 1):
+        field = str(mapping.get(str(i), "") or "")
+        value = clean_param(lead_value(lead, field)) or clean_param(fallbacks.get(str(i), ""))
+        if not value and i in used:
+            raise MissingValue(
+                f"No {field_label(field) if field else 'value'} on this lead for {{{{{i}}}}}. "
+                "Fill it on the lead, or give the campaign an \"if empty\" value for it."
+            )
+        values.append(value)
+    return values
+
+
+def template_send_problem(template) -> str:
+    """
+    What a bulk campaign can't fill in this template, as a sentence — or "".
+    Bulk sends fill body variables only; Meta rejects every message of a
+    template that also needs a header file, a header value or a button value.
+    """
+    if template.header_type in ("image", "video", "document") and not template.header_media_url:
+        return (f'"{template.name}" has a {template.header_type} header but no file is saved for it. '
+                "Add the file under Communications → Templates → Edit, then launch.")
+    if template.header_type == "text" and "{{" in (template.header_text or ""):
+        return (f'"{template.name}" has a variable in its header, which bulk campaigns can\'t fill yet. '
+                "Use a template with a plain header.")
+    for button in template.buttons or []:
+        kind = str((button or {}).get("type") or "").upper()
+        if (kind == "URL" and "{{" in str(button.get("url") or "")) or kind in ("COPY_CODE", "OTP"):
+            return (f'"{template.name}" has a button that needs a value per message '
+                    "(a link ending in a variable, or a code), which bulk campaigns can't fill yet. "
+                    "Use a template with a fixed link.")
+    return ""

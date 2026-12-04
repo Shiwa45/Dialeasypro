@@ -534,6 +534,51 @@ class BulkCampaignListCreateView(generics.ListCreateAPIView):
         return campaign
 
 
+#: Leads checked for empty template values in a preview; enough to be
+#: representative without making the form wait on a huge audience.
+PREVIEW_CHECK_LIMIT = 3000
+
+
+def template_check(template, leads, fallbacks=None) -> dict:
+    """
+    How this template will read for these leads, before a campaign is made:
+    the message as the first lead gets it, and per {{N}} how many leads have
+    nothing for it (and would fail) once the "if empty" values are applied.
+    """
+    from apps.communications.whatsapp_ready import (
+        clean_fallbacks, clean_param, field_label, lead_value, placeholder_numbers,
+        send_values, template_send_problem,
+    )
+
+    fallbacks = clean_fallbacks(fallbacks)
+    mapping = template.variable_mapping or {}
+    checked = leads[:PREVIEW_CHECK_LIMIT]
+    variables = []
+    for n in placeholder_numbers(template.body_text):
+        field = str(mapping.get(str(n), "") or "")
+        variables.append({"number": n, "field": field, "label": field_label(field) if field else "",
+                          "fallback": fallbacks.get(str(n), ""), "empty": 0})
+    will_fail, sample = 0, None
+    for lead in checked:
+        failing = False
+        for v in variables:
+            if not clean_param(lead_value(lead, v["field"])):
+                v["empty"] += 1
+                failing = failing or not v["fallback"]
+        if failing:
+            will_fail += 1
+        elif sample is None:
+            sample = {"lead_id": lead.pk, "lead_name": lead.name,
+                      "text": template.render_with(send_values(template, lead, fallbacks))}
+    return {
+        "template_problem": template_send_problem(template),
+        "variables": variables,
+        "checked": len(checked),
+        "will_fail": will_fail,
+        "sample": sample,
+    }
+
+
 class CampaignAudiencePreviewView(APIView):
     """
     POST /api/v1/comms/campaigns/preview-audience/
@@ -572,14 +617,21 @@ class CampaignAudiencePreviewView(APIView):
         with_phone = sum(1 for lead in audience if (lead.phone or "").strip() and not lead.is_dnd)
         with_email = sum(1 for lead in audience if (lead.email or "").strip())
 
-        return Response({
+        body = {
             "count": len(audience),
             "dnd": dnd,
             # Channel matters: an audience of 400 leads with 12 email
             # addresses is not a 400-recipient email campaign.
             "with_phone": with_phone,
             "with_email": with_email,
-        })
+        }
+        template_id = request.data.get("template")
+        if template_id:
+            template = WhatsAppTemplate.objects.filter(pk=template_id).first()
+            if template is not None:
+                sendable = [lead for lead in audience if (lead.phone or "").strip() and not lead.is_dnd]
+                body.update(template_check(template, sendable, request.data.get("variable_fallbacks")))
+        return Response(body)
 
 
 class BulkCampaignDetailView(generics.RetrieveAPIView):

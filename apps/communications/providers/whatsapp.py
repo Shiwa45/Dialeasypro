@@ -108,6 +108,15 @@ class MetaCloudProvider(WhatsAppProviderBase):
     required = ("access_token", "phone_number_id")
     API_VERSION = "v21.0"
 
+    def _recipient(self, phone: str) -> str:
+        """The number Meta sends to. An empty one used to reach Meta as
+        "(#100) The parameter to is required", which told nobody it was the
+        lead's phone number that was missing."""
+        to = self._e164_no_plus(phone or "")
+        if len(to) < 7:
+            raise WhatsAppError(f"No valid phone number to send to (got {phone!r}). Fix the lead's number and try again.")
+        return to
+
     def _url(self) -> str:
         pnid = self.credentials["phone_number_id"]
         return f"https://graph.facebook.com/{self.API_VERSION}/{pnid}/messages"
@@ -135,13 +144,16 @@ class MetaCloudProvider(WhatsAppProviderBase):
             kind = header["type"]
             components.append({"type": "header", "parameters": [{"type": kind, kind: {"link": header["url"]}}]})
         if variables:
+            from apps.communications.whatsapp_ready import clean_param
+
+            # Meta refuses a parameter with a new line, a tab or 4+ spaces.
             components.append({
                 "type": "body",
-                "parameters": [{"type": "text", "text": str(v)} for v in variables],
+                "parameters": [{"type": "text", "text": clean_param(v) or "-"} for v in variables],
             })
         payload = {
             "messaging_product": "whatsapp",
-            "to": self._e164_no_plus(phone),
+            "to": self._recipient(phone),
             "type": "template",
             "template": {
                 "name": template_id,
@@ -155,7 +167,7 @@ class MetaCloudProvider(WhatsAppProviderBase):
     def send_text(self, phone: str, message: str) -> str:
         payload = {
             "messaging_product": "whatsapp",
-            "to": self._e164_no_plus(phone),
+            "to": self._recipient(phone),
             "type": "text",
             "text": {"preview_url": False, "body": message},
         }

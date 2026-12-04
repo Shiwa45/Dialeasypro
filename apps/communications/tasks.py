@@ -86,6 +86,21 @@ def send_bulk_whatsapp_campaign(self, schema_name: str, campaign_id: str):
             ).values_list("id", flat=True)
         )
 
+        if campaign.message_gap_max:
+            # A gap between messages: one sender works down the list, waiting
+            # between sends. A new token retires any earlier run of this
+            # campaign (paused, then resumed), so two never send in parallel.
+            import uuid
+
+            token = uuid.uuid4().hex
+            BulkCampaign.objects.filter(pk=campaign.pk).update(run_token=token)
+            send_whatsapp_paced.apply_async(args=[schema_name, campaign_id, token], queue="bulk_ops")
+            logger.info(
+                f"[WA Campaign] {campaign.name} sending {len(recipient_ids)} messages "
+                f"{campaign.message_gap_min}-{campaign.message_gap_max}s apart"
+            )
+            return
+
         for i, chunk_start in enumerate(range(0, len(recipient_ids), CHUNK_SIZE)):
             chunk = recipient_ids[chunk_start:chunk_start + CHUNK_SIZE]
             send_whatsapp_chunk.apply_async(
@@ -111,8 +126,7 @@ def send_whatsapp_chunk(self, schema_name: str, campaign_id: str, recipient_ids:
     Send WhatsApp messages to a chunk of recipients.
     Updates CampaignRecipient rows with delivery status.
     """
-    from apps.communications.models import BulkCampaign, CampaignRecipient, WhatsAppMessage
-    from apps.leads.models import LeadActivity
+    from apps.communications.models import BulkCampaign, CampaignRecipient
 
     try:
         campaign = BulkCampaign.objects.select_related("template__account", "whatsapp_account").get(pk=campaign_id)
@@ -152,55 +166,9 @@ def send_whatsapp_chunk(self, schema_name: str, campaign_id: str, recipient_ids:
         # admin hitting Pause expects it to stop now, not after this chunk.
         if _campaign_halted(campaign_id, "WA Chunk"):
             break
-        try:
-            # Render template with lead variables
-            rendered_body = (
-                campaign.template.render(recipient.lead)
-                if campaign.template else ""
-            )
-
-            # Call provider API
-            message_id = provider_service.send_template(
-                phone=recipient.phone,
-                template_id=campaign.template.provider_name if campaign.template else "",
-                variables=_extract_variables(campaign.template, recipient.lead),
-                **template_send_options(campaign.template),
-            )
-
-            # Save WhatsApp message record
-            msg = WhatsAppMessage.objects.create(
-                lead=recipient.lead,
-                direction="outbound",
-                message_type="template",
-                content=rendered_body,
-                template=campaign.template,
-                provider=provider_slug,
-                provider_message_id=message_id,
-                status="sent",
-                sent_at=timezone.now(),
-                campaign=campaign,
-                account=sender,
-            )
-
-            recipient.status = "sent"
-            recipient.provider_message_id = message_id
-            recipient.sent_at = timezone.now()
-            recipient.save(update_fields=["status", "provider_message_id", "sent_at"])
-
-            # Activity log on lead
-            LeadActivity.objects.create(
-                lead=recipient.lead,
-                activity_type="whatsapp",
-                description=f"WhatsApp sent via campaign: {campaign.name}",
-                meta={"campaign_id": str(campaign_id), "message_id": str(msg.id)},
-            )
+        if _send_campaign_message(campaign, recipient, provider_service, provider_slug, sender):
             sent += 1
-
-        except Exception as exc:
-            logger.warning(f"[WA Chunk] Failed for {recipient.phone}: {exc}")
-            recipient.status = "failed"
-            recipient.error_message = str(exc)[:500]
-            recipient.save(update_fields=["status", "error_message"])
+        else:
             failed += 1
 
     # Update campaign counters atomically
@@ -216,6 +184,148 @@ def send_whatsapp_chunk(self, schema_name: str, campaign_id: str, recipient_ids:
         )
 
     # Check if campaign is complete
+    _check_campaign_completion(campaign_id)
+
+
+def _send_campaign_message(campaign, recipient, provider_service, provider_slug, sender) -> bool:
+    """
+    Send the campaign's template to one recipient and record the outcome on
+    the recipient row. True when it went out.
+
+    The {{N}} values are worked out once, cleaned the way Meta requires, and
+    the same values are both sent and stored — the stored copy used to be
+    rendered separately, so it could differ from what the customer got.
+    """
+    from apps.communications.models import WhatsAppMessage
+    from apps.communications.whatsapp_ready import MissingValue, send_values
+    from apps.core.utils import normalize_indian_phone
+    from apps.leads.models import LeadActivity
+
+    template = campaign.template
+    lead = recipient.lead
+    try:
+        phone = normalize_indian_phone(recipient.phone or lead.phone or "")
+        if not phone:
+            raise MissingValue("This lead has no valid phone number.")
+        values = send_values(template, lead, campaign.variable_fallbacks) if template else []
+        message_id = provider_service.send_template(
+            phone=phone,
+            template_id=template.provider_name if template else "",
+            variables=values,
+            **template_send_options(template),
+        )
+    except Exception as exc:  # noqa: BLE001 — one recipient must not stop the run
+        logger.warning(f"[WA Campaign] Failed for {recipient.phone}: {exc}")
+        recipient.status = "failed"
+        recipient.error_message = str(exc)[:500]
+        recipient.save(update_fields=["status", "error_message"])
+        return False
+
+    now = timezone.now()
+    msg = WhatsAppMessage.objects.create(
+        lead=lead,
+        direction="outbound",
+        message_type="template",
+        content=template.render_with(values) if template else "",
+        template=template,
+        provider=provider_slug,
+        provider_message_id=message_id,
+        status="sent",
+        sent_at=now,
+        campaign=campaign,
+        account=sender,
+    )
+    recipient.status = "sent"
+    recipient.provider_message_id = message_id
+    recipient.sent_at = now
+    recipient.error_message = ""
+    recipient.save(update_fields=["status", "provider_message_id", "sent_at", "error_message"])
+    LeadActivity.objects.create(
+        lead=lead,
+        activity_type="whatsapp",
+        description=f"WhatsApp sent via campaign: {campaign.name}",
+        meta={"campaign_id": str(campaign.pk), "message_id": str(msg.id)},
+    )
+    return True
+
+
+#: A paced run sends for at most this long before handing over to a fresh
+#: task, so no worker is held for the whole campaign and nothing sits in the
+#: queue with a long ETA (Redis redelivers those).
+PACED_SLICE_SECONDS = 50
+#: Longest gap that can be set, in seconds.
+MAX_MESSAGE_GAP = 3600
+
+
+def message_gap(campaign) -> int:
+    """Seconds to wait before the next message: fixed, or random in the range."""
+    import random
+
+    low = min(campaign.message_gap_min or 0, MAX_MESSAGE_GAP)
+    high = min(max(campaign.message_gap_max or 0, low), MAX_MESSAGE_GAP)
+    return random.randint(low, high) if high > low else high
+
+
+@shared_task(base=TenantAwareTask, bind=True, max_retries=0)
+def send_whatsapp_paced(self, schema_name: str, campaign_id: str, token: str):
+    """
+    Send a campaign one message at a time with the campaign's gap between
+    messages. Works for up to PACED_SLICE_SECONDS, then queues itself again
+    for when the next message is due. Stops when the campaign is paused or
+    finished, or when a newer run (a resume) has taken over.
+    """
+    import time
+
+    from django.db import transaction
+    from django.db.models import F
+
+    from apps.communications.models import BulkCampaign, CampaignRecipient, WhatsAppTemplate
+    from apps.communications.whatsapp_ready import NOT_CONNECTED_REASON, mock_allowed
+
+    campaign = (BulkCampaign.objects.select_related("template__account", "whatsapp_account")
+                .filter(pk=campaign_id).first())
+    if campaign is None or campaign.run_token != token or _campaign_halted(campaign, "WA Paced"):
+        return
+
+    sender = campaign_sender(campaign).account
+    provider_service, provider_slug = _get_whatsapp_provider(sender)
+    if provider_slug == "mock" and not mock_allowed():
+        failed_now = CampaignRecipient.objects.filter(campaign_id=campaign_id, status="pending").update(
+            status="failed", error_message=NOT_CONNECTED_REASON)
+        BulkCampaign.objects.filter(pk=campaign_id).update(failed_count=F("failed_count") + failed_now)
+        _check_campaign_completion(campaign_id)
+        return
+
+    started = time.monotonic()
+    while True:
+        if _campaign_halted(campaign_id, "WA Paced"):
+            return
+        if not BulkCampaign.objects.filter(pk=campaign_id, run_token=token).exists():
+            return  # a newer run took over
+        with transaction.atomic():
+            recipient = (CampaignRecipient.objects.select_for_update(skip_locked=True)
+                         .select_related("lead").filter(campaign_id=campaign_id, status="pending")
+                         .order_by("id").first())
+            if recipient is None:
+                break
+            ok = _send_campaign_message(campaign, recipient, provider_service, provider_slug, sender)
+        BulkCampaign.objects.filter(pk=campaign_id).update(
+            sent_count=F("sent_count") + (1 if ok else 0),
+            failed_count=F("failed_count") + (0 if ok else 1),
+        )
+        if ok and campaign.template_id:
+            WhatsAppTemplate.objects.filter(pk=campaign.template_id).update(usage_count=F("usage_count") + 1)
+
+        if not CampaignRecipient.objects.filter(campaign_id=campaign_id, status="pending").exists():
+            break
+        gap = message_gap(campaign)
+        if time.monotonic() - started + gap > PACED_SLICE_SECONDS:
+            send_whatsapp_paced.apply_async(args=[schema_name, campaign_id, token],
+                                            countdown=gap, queue="bulk_ops")
+            return
+        if gap:
+            time.sleep(gap)
+
     _check_campaign_completion(campaign_id)
 
 
@@ -860,7 +970,9 @@ def whatsapp_launch_problem(campaign) -> str:
     if missing:
         nums = ", ".join("{{%d}}" % n for n in missing)
         return f'Template "{template.name}" has unmapped variables ({nums}). Map them in Communications → Templates.'
-    return ""
+    from apps.communications.whatsapp_ready import template_send_problem
+
+    return template_send_problem(template)
 
 
 def template_send_options(template) -> dict:

@@ -532,12 +532,22 @@ class GoogleAdsWebhookView(BaseWebhookView):
         return bool(expected and sent) and hmac.compare_digest(str(sent), expected)
 
     def process_payload(self, payload: dict, config, request) -> tuple:
-        from apps.integrations.field_mapping import apply_field_mapping
+        from apps.integrations.field_mapping import apply_field_mapping, flatten_google_columns
 
         mapping = (config.options or {}).get("field_mapping", {}) if config else {}
-        lead_data, custom_values = apply_field_mapping(payload, mapping)
+        # Google puts the form's answers in user_column_data, a list; they
+        # were never read, so every real Google lead failed for "no phone".
+        # The webhook key is a secret and is not kept on the lead.
+        fields = flatten_google_columns(payload.get("user_column_data"))
+        for key, value in payload.items():
+            if key not in ("user_column_data", "google_key") and not isinstance(value, (dict, list)):
+                fields.setdefault(key, value)
+        lead_data, custom_values = apply_field_mapping(fields, mapping)
         lead_data["custom_values"] = custom_values
-        lead_data["source_lead_id"] = payload.get("lead_id", "")
+        lead_data["source_lead_id"] = str(payload.get("lead_id", "") or "")
+        if payload.get("is_test"):
+            # "Send test data" in Google Ads: dummy answers, safe to delete.
+            lead_data.setdefault("requirement", "Google Ads test lead (sample data) - safe to delete")
         # Google Lead Form extensions include campaign attribution.
         lead_data.setdefault("campaign_name", payload.get("campaign_name", "") or payload.get("campaign", ""))
         lead_data.setdefault("ad_name", payload.get("adgroup_name", "") or payload.get("ad_name", ""))

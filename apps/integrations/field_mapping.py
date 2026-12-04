@@ -62,6 +62,10 @@ AUTO_MAP = {
     "pin_code": "pincode",
     "sender_pincode": "pincode",
     "zip": "pincode",
+    "postal_code": "pincode",      # Google Ads
+    "region": "state",
+    "work_phone": "alternate_phone",  # Google Ads
+    "work_email": "email",
     # ---- Requirement / message ----
     "message": "requirement",
     "your_message": "requirement",
@@ -93,6 +97,32 @@ def flatten_meta_field_data(field_data: list) -> dict:
         name = item.get("name")
         if name:
             out[name] = _to_value(item.get("values"))
+    return out
+
+
+#: Google Ads lead forms send answers as user_column_data:
+#: [{"column_id": "PHONE_NUMBER", "column_name": "User Phone", "string_value": "+91…"}].
+#: Standard questions are named by column_id; a custom question by its text.
+GOOGLE_COLUMNS = {
+    "FULL_NAME": "full_name", "FIRST_NAME": "first_name", "LAST_NAME": "last_name",
+    "EMAIL": "email", "WORK_EMAIL": "work_email",
+    "PHONE_NUMBER": "phone_number", "WORK_PHONE": "work_phone",
+    "CITY": "city", "REGION": "state", "POSTAL_CODE": "postal_code", "COUNTRY": "country",
+    "STREET_ADDRESS": "street_address", "COMPANY_NAME": "company_name", "JOB_TITLE": "job_title",
+}
+
+
+def flatten_google_columns(columns) -> dict:
+    """Google's user_column_data list → a flat {field name: answer} dict."""
+    out = {}
+    for col in columns or []:
+        if not isinstance(col, dict):
+            continue
+        cid = str(col.get("column_id") or "").strip()
+        key = GOOGLE_COLUMNS.get(cid.upper()) or str(col.get("column_name") or "").strip() or cid
+        value = col.get("string_value")
+        if key and value not in (None, ""):
+            out.setdefault(key, str(value))
     return out
 
 

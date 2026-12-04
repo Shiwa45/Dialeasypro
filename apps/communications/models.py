@@ -753,6 +753,20 @@ class BulkCampaign(TimeStampedUUIDModel):
     # Celery task
     celery_task_id = models.CharField(max_length=100, blank=True, default="")
 
+    # ---- Pacing (WhatsApp) ----
+    # Seconds to wait between two messages. 0/0 sends as fast as the provider
+    # allows (in chunks of 50). A range (5..15) waits a random time in it each
+    # time, which looks less like a blast to WhatsApp's quality checks.
+    message_gap_min = models.PositiveIntegerField(default=0)
+    message_gap_max = models.PositiveIntegerField(default=0)
+    # Identifies the current paced run, so a paused-and-resumed campaign
+    # never has two senders working through the same list.
+    run_token = models.CharField(max_length=36, blank=True, default="")
+
+    # What {{N}} becomes for a lead that has no value for the mapped field
+    # ({"2": "your city"}). Meta refuses a template with an empty parameter.
+    variable_fallbacks = models.JSONField(default=dict, blank=True)
+
     # Why the campaign stopped, when it stopped badly.
     #
     # A coordinator that raises leaves status="failed" and nothing else, so an

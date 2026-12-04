@@ -388,6 +388,7 @@ class BulkCampaignSerializer(serializers.ModelSerializer):
             "total_recipients", "sent_count", "delivered_count",
             "failed_count", "replied_count", "delivery_rate", "progress_percent",
             "pending_count", "created_at",
+            "message_gap_min", "message_gap_max", "variable_fallbacks",
         ]
         read_only_fields = [
             "id", "status", "failure_reason", "started_at", "completed_at",
@@ -403,7 +404,17 @@ class BulkCampaignCreateSerializer(serializers.ModelSerializer):
             "name", "channel", "audience_filters",
             "template", "whatsapp_account", "email_subject", "email_body",
             "sms_text", "sms_sender_id", "scheduled_at",
+            "message_gap_min", "message_gap_max", "variable_fallbacks",
         ]
+
+    def validate_variable_fallbacks(self, value):
+        from apps.communications.whatsapp_ready import clean_fallbacks
+
+        if value in (None, ""):
+            return {}
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('Give "if empty" values as {"1": "text"}.')
+        return clean_fallbacks(value)
 
     def validate_template(self, template):
         """
@@ -442,6 +453,11 @@ class BulkCampaignCreateSerializer(serializers.ModelSerializer):
                     + ", ".join("{{%d}}" % n for n in missing)
                     + ") — otherwise customers receive the placeholder text."
                 )})
+            from apps.communications.whatsapp_ready import template_send_problem
+
+            problem = template_send_problem(data["template"])
+            if problem:
+                raise serializers.ValidationError({"template": problem})
             account = data.get("whatsapp_account")
             if account is not None and not data["template"].usable_from(account):
                 raise serializers.ValidationError({"whatsapp_account": (
@@ -451,6 +467,25 @@ class BulkCampaignCreateSerializer(serializers.ModelSerializer):
                 )})
         elif data.get("whatsapp_account") is not None:
             data["whatsapp_account"] = None  # a sender only means something for WhatsApp
+        # Gap between messages: a fixed number of seconds, or a range.
+        from apps.communications.tasks import MAX_MESSAGE_GAP
+
+        low = data.get("message_gap_min") or 0
+        high = data.get("message_gap_max") or 0
+        if channel != "whatsapp":
+            low = high = 0
+        if low > MAX_MESSAGE_GAP or high > MAX_MESSAGE_GAP:
+            raise serializers.ValidationError(
+                {"message_gap_max": f"The gap between messages can be at most {MAX_MESSAGE_GAP // 60} minutes."})
+        data["message_gap_min"], data["message_gap_max"] = low, max(low, high)
+        if channel != "whatsapp":
+            data["variable_fallbacks"] = {}
+        elif data.get("template") is not None:
+            from apps.communications.whatsapp_ready import placeholder_numbers
+
+            used = {str(n) for n in placeholder_numbers(data["template"].body_text)}
+            data["variable_fallbacks"] = {k: v for k, v in (data.get("variable_fallbacks") or {}).items() if k in used}
+
         if channel == "email":
             if not data.get("email_subject"):
                 raise serializers.ValidationError({"email_subject": "Subject required for email campaigns."})

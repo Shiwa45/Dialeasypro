@@ -99,8 +99,12 @@ class WhatsAppConfig(TimeStampedModel):
         default=True, db_index=True,
         help_text="Accept inbound WhatsApp webhooks from Meta for this tenant.",
     )
+    # Off by default: a message from a new number waits in the inbox under
+    # "Not in CRM" with an "Add as lead" button. Opening a lead for every
+    # message also opened one for people who then filled in a lead form, and
+    # the form's answers were lost as a "duplicate".
     create_leads_from_inbound = models.BooleanField(
-        default=True,
+        default=False,
         help_text="Create a CRM lead when an unknown number messages in.",
     )
     ctwa_leads_only = models.BooleanField(
@@ -422,8 +426,12 @@ class WhatsAppConversation(TimeStampedModel):
     SOURCE_TYPE_POST = "post"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Empty while the person who wrote in is not in the CRM yet: their chat
+    # waits in the inbox under "Not in CRM" until someone adds them as a lead
+    # (or a lead with their number arrives from a form, an import, by hand).
     lead = models.ForeignKey(
-        "leads.Lead", on_delete=models.CASCADE, related_name="whatsapp_conversations"
+        "leads.Lead", on_delete=models.CASCADE, related_name="whatsapp_conversations",
+        null=True, blank=True,
     )
 
     # ---- Parties -------------------------------------------
@@ -588,8 +596,11 @@ class WhatsAppMessage(TimeStampedModel):
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Empty for a message from someone not in the CRM yet (see
+    # WhatsAppConversation.lead); filled in when they are added as a lead.
     lead = models.ForeignKey(
-        "leads.Lead", on_delete=models.CASCADE, related_name="whatsapp_messages"
+        "leads.Lead", on_delete=models.CASCADE, related_name="whatsapp_messages",
+        null=True, blank=True,
     )
     sent_by = models.ForeignKey(
         "authentication.Agent", on_delete=models.SET_NULL, null=True, blank=True,
@@ -670,7 +681,7 @@ class WhatsAppMessage(TimeStampedModel):
 
     def __str__(self):
         return (
-            f"[WA {self.direction}] {self.lead.name} — "
+            f"[WA {self.direction}] {self.lead.name if self.lead_id else 'not in CRM'} — "
             f"{self.content[:50]} [{self.status}]"
         )
 

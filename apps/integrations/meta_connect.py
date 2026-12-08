@@ -486,7 +486,10 @@ def handle_leadgen(page_id: str, form_id: str, leadgen_id: str, *, lead_json: di
     if form is not None and not form.enabled:
         return "form_off"
 
-    if Lead.objects.filter(source_lead_id=str(leadgen_id)).exists():
+    from apps.leads.models import LeadActivity
+
+    if (Lead.objects.filter(source_lead_id=str(leadgen_id)).exists()
+            or LeadActivity.objects.filter(meta__form_submission_id=str(leadgen_id)).exists()):
         return "duplicate"
 
     try:
@@ -524,7 +527,7 @@ def handle_leadgen(page_id: str, form_id: str, leadgen_id: str, *, lead_json: di
         return "no_phone"
 
     if not created:
-        return "updated" if dup_action == "update" else "duplicate"
+        return "updated"  # their answers were added to the existing lead
 
     now = timezone.now()
     MetaLeadPage.objects.filter(pk=page.pk).update(

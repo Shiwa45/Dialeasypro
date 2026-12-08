@@ -317,7 +317,7 @@ class WhatsAppTemplateSerializer(serializers.ModelSerializer):
 
 
 class WhatsAppMessageSerializer(serializers.ModelSerializer):
-    lead_name = serializers.CharField(source="lead.name", read_only=True)
+    lead_name = serializers.CharField(source="lead.name", read_only=True, default=None)
     sent_by_name = serializers.CharField(source="sent_by.name", read_only=True)
     account_label = serializers.CharField(source="account.sender_label", read_only=True, default=None)
     template_name = serializers.CharField(source="template.name", read_only=True, default=None)

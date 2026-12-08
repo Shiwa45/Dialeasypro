@@ -14,6 +14,8 @@ from apps.communications.views import (
     WhatsAppAccountMetaNumbersView, WhatsAppAccountReceiveSetupView,
     WhatsAppVerifyTokenView, WhatsAppConversationListView,
     WhatsAppInboxView, WhatsAppInboxSummaryView, WhatsAppInboxThreadView, WhatsAppInboxReadView,
+    WhatsAppInboxContactsView, WhatsAppInboxContactThreadView, WhatsAppInboxContactReadView,
+    WhatsAppInboxAddLeadView,
     CampaignAudiencePreviewView,
 )
 
@@ -37,6 +39,13 @@ urlpatterns = [
     # The inbox: leads who have written in, and what is unread.
     path("whatsapp/inbox/", WhatsAppInboxView.as_view(), name="api_wa_inbox"),
     path("whatsapp/inbox/summary/", WhatsAppInboxSummaryView.as_view(), name="api_wa_inbox_summary"),
+    path("whatsapp/inbox/contacts/", WhatsAppInboxContactsView.as_view(), name="api_wa_inbox_contacts"),
+    path("whatsapp/inbox/contacts/<uuid:conversation_id>/", WhatsAppInboxContactThreadView.as_view(),
+         name="api_wa_inbox_contact"),
+    path("whatsapp/inbox/contacts/<uuid:conversation_id>/read/", WhatsAppInboxContactReadView.as_view(),
+         name="api_wa_inbox_contact_read"),
+    path("whatsapp/inbox/contacts/<uuid:conversation_id>/add-lead/", WhatsAppInboxAddLeadView.as_view(),
+         name="api_wa_inbox_add_lead"),
     path("whatsapp/inbox/<int:lead_id>/", WhatsAppInboxThreadView.as_view(), name="api_wa_inbox_thread"),
     path("whatsapp/inbox/<int:lead_id>/read/", WhatsAppInboxReadView.as_view(), name="api_wa_inbox_read"),
     path("whatsapp/conversations/", WhatsAppConversationListView.as_view(), name="api_wa_conversations"),

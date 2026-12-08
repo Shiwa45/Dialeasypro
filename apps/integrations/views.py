@@ -238,28 +238,12 @@ class BaseWebhookView(View):
             ).first()
 
         if existing:
-            if duplicate_action == "skip":
-                return False, existing
-            elif duplicate_action == "update":
-                # Only fill in real, currently-empty Lead model fields.
-                UPDATABLE = {
-                    "name", "email", "city", "state", "pincode",
-                    "alternate_phone", "requirement", "campaign_name", "ad_name",
-                }
-                changed = {}
-                for field, value in lead_data.items():
-                    if field not in UPDATABLE:
-                        continue
-                    if value and not getattr(existing, field, ""):
-                        setattr(existing, field, value)
-                        changed[field] = value
-                if campaign is not None and not existing.campaign_id:
-                    existing.campaign = campaign
-                    changed["campaign"] = campaign
-                if changed:
-                    existing.save(update_fields=list(changed.keys()))
-                # Fill custom values even on dedupe-update.
-                self._save_custom_values(existing, lead_data.get("custom_values"))
+            if duplicate_action in ("skip", "update"):
+                # A form filled in by someone already in the CRM (they wrote
+                # on WhatsApp first, an earlier form, an import). Their answers
+                # used to be dropped as a "duplicate"; they now go onto the
+                # existing lead, and the whole submission is kept as a note.
+                self._merge_into_existing(existing, lead_data, campaign=campaign, assign_to=assigned_to)
                 return False, existing
 
         # Plan capacity. A new lead (not a dedupe-update) counts against the
@@ -307,6 +291,99 @@ class BaseWebhookView(View):
         )
         logger.info(f"[Integration] Lead created: {lead.name} ({lead.phone}) via {self.source}")
         return True, lead
+
+    #: Attribution and plumbing in a submission, not answers the person typed.
+    NOT_ANSWERS = {
+        "campaign_id", "campaign_name", "adset_name", "ad_id", "ad_name", "form_id", "form_name",
+        "platform", "via", "lead_id", "api_version", "gcl_id", "is_test", "google_key",
+        "adgroup_id", "adgroup_name", "creative_id", "asset_group_id",
+    }
+
+    def _merge_into_existing(self, lead, lead_data: dict, *, campaign=None, assign_to=None):
+        """
+        Put a form submission onto a lead that already has this number.
+
+        - Blank fields are filled; values already on the lead are kept.
+        - A name that only came from WhatsApp (a profile name) or a placeholder
+          is replaced by the name typed into the form.
+        - A lead that only existed because they messaged on WhatsApp now counts
+          as coming from the form (its source), so reports show the form.
+        - Custom-field answers are saved, and the full submission is added as
+          a note, so nothing the person filled in is lost.
+        Each submission is applied once (retries and the 5-minute poll repeat).
+        """
+        from apps.core.constants import LeadSource
+        from apps.leads.models import LeadActivity, LeadNote
+
+        submission_id = str(lead_data.get("source_lead_id") or "")
+        if submission_id and LeadActivity.objects.filter(
+            lead=lead, meta__form_submission_id=submission_id,
+        ).exists():
+            return
+
+        source = self.source or LeadSource.WEBHOOK
+        meta = dict(lead_data.get("meta") or {})
+        changed = {}
+
+        from_whatsapp = lead.source in (LeadSource.WHATSAPP, LeadSource.META_CTWA)
+        placeholder = (lead.name or "").strip().lower() in ("", "unknown", "whatsapp lead")
+        form_name = str(lead_data.get("name") or "").strip()
+        if form_name and (placeholder or (from_whatsapp and not (lead.source_meta or {}).get("form_merged"))):
+            if form_name != lead.name:
+                changed["name"] = form_name[:200]
+
+        updatable = {"email", "city", "state", "pincode", "requirement", "campaign_name", "ad_name"}
+        for field in updatable:
+            value = str(lead_data.get(field) or "").strip()
+            if value and not getattr(lead, field, ""):
+                changed[field] = value[:300] if field in ("campaign_name", "ad_name") else value
+        alt = normalize_indian_phone(lead_data.get("alternate_phone", "")) or ""
+        if alt and not lead.alternate_phone and alt != lead.phone:
+            changed["alternate_phone"] = alt
+
+        if campaign is not None and not lead.campaign_id:
+            changed["campaign"] = campaign
+        if assign_to is not None and not lead.assigned_to_id:
+            changed["assigned_to"] = assign_to
+            changed["assigned_at"] = timezone.now()
+
+        source_meta = dict(lead.source_meta or {})
+        if lead.source == LeadSource.WHATSAPP and source != LeadSource.WHATSAPP:
+            # Opened only because they messaged; the form is where they came from.
+            changed["source"] = source
+            if submission_id:
+                changed["source_lead_id"] = submission_id
+        source_meta["form_merged"] = True
+        source_meta.setdefault("forms", [])
+        source_meta["forms"] = (source_meta["forms"] + [{
+            "source": source, "id": submission_id, "at": timezone.now().isoformat(),
+            "form_name": meta.get("form_name", ""), "campaign_name": meta.get("campaign_name", ""),
+        }])[-10:]
+        changed["source_meta"] = source_meta
+
+        for field, value in changed.items():
+            setattr(lead, field, value)
+        lead.save(update_fields=list(changed.keys()))
+        self._save_custom_values(lead, lead_data.get("custom_values"))
+
+        label = dict(LeadSource.CHOICES).get(source, source) or "a form"
+        answers = [
+            f"{k}: {v}" for k, v in meta.items()
+            if k not in self.NOT_ANSWERS and v not in (None, "", [], {}) and not isinstance(v, (dict, list))
+        ]
+        heading = f"Form submitted again via {label}"
+        if meta.get("form_name"):
+            heading += f' — "{meta["form_name"]}"'
+        if meta.get("campaign_name") or lead_data.get("campaign_name"):
+            heading += f" (campaign: {meta.get('campaign_name') or lead_data.get('campaign_name')})"
+        LeadNote.objects.create(lead=lead, content=heading + "\n" + "\n".join(answers[:60]))
+        LeadActivity.objects.create(
+            lead=lead, activity_type="imported",
+            description=f"{label} form received for this existing lead — answers added",
+            meta={"source": source, "form_submission_id": submission_id,
+                  "updated_fields": sorted(k for k in changed if k not in ("source_meta",))},
+        )
+        logger.info(f"[Integration] Form merged into existing lead {lead.pk} via {source}")
 
     @staticmethod
     def _save_custom_values(lead, custom_values: dict | None):

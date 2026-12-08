@@ -530,6 +530,8 @@ def _sync_lead_campaign_fields(conversation):
     from apps.leads.models import Lead
 
     lead = conversation.lead
+    if lead is None:
+        return  # not in the CRM yet; copied when they are added as a lead
     updates = {}
     if conversation.meta_campaign_name and not lead.campaign_name:
         updates["campaign_name"] = conversation.meta_campaign_name[:300]
@@ -578,6 +580,10 @@ def _resolve_lead(message: InboundMessage, config, conversation_referral: dict):
         if message.profile_name and lead.name.strip().lower() in ("", "unknown"):
             lead.name = message.profile_name[:200]
             lead.save(update_fields=["name", "updated_at"])
+        # Their earlier messages, from before they were a lead, join the lead.
+        from apps.communications.inbox import adopt_contact_chats
+
+        adopt_contact_chats(lead)
         return lead, False
 
     if config is not None and not config.create_leads_from_inbound:
@@ -866,13 +872,13 @@ def process_message(message: InboundMessage, config, webhook_log=None) -> Proces
         referral = parse_referral(message.referral)
         lead, lead_created = _resolve_lead(message, config, referral)
 
-        if lead is None:
-            event.mark(MetaWhatsAppEvent.STATUS_IGNORED, error="no matching lead policy")
+        if lead is None and not message.phone:
+            event.mark(MetaWhatsAppEvent.STATUS_IGNORED, error="no usable phone number")
             logger.info(
-                "[Meta CTWA] Message stored no lead | wa_id=%s reason=policy_or_bad_phone",
+                "[Meta CTWA] Message ignored | wa_id=%s reason=bad_phone",
                 mask_phone_number(message.from_wa_id),
             )
-            return ProcessResult(status="skipped", detail="lead creation not permitted")
+            return ProcessResult(status="skipped", detail="no usable phone number")
 
         conversation, conv_created = _resolve_conversation(message, lead, referral)
         wa_message, msg_created = _record_message(message, lead, conversation, account=config)
@@ -880,7 +886,15 @@ def process_message(message: InboundMessage, config, webhook_log=None) -> Proces
         if msg_created and conversation is not None:
             _touch_conversation(conversation, message)
 
-        if not lead_created:
+        if lead is None:
+            # Someone not in the CRM. The message is kept and shown in the
+            # inbox under "Not in CRM", where it can be added as a lead; no
+            # lead is opened by itself (a person who also fills in a lead form
+            # would otherwise have the form treated as a duplicate).
+            event.conversation_id = conversation.pk if conversation else None
+            event.save(update_fields=["conversation_id"])
+            event.mark(MetaWhatsAppEvent.STATUS_PROCESSED)
+        elif not lead_created:
             _update_lead_from_message(lead, message, conversation, config)
         else:
             from apps.leads.models import LeadActivity
@@ -900,10 +914,26 @@ def process_message(message: InboundMessage, config, webhook_log=None) -> Proces
                 },
             )
 
-        event.lead = lead
-        event.conversation_id = conversation.pk if conversation else None
-        event.created_lead = lead_created
-        event.mark(MetaWhatsAppEvent.STATUS_PROCESSED)
+        if lead is not None:
+            event.lead = lead
+            event.conversation_id = conversation.pk if conversation else None
+            event.created_lead = lead_created
+            event.save(update_fields=["lead", "conversation_id", "created_lead"])
+            event.mark(MetaWhatsAppEvent.STATUS_PROCESSED)
+
+    if lead is None:
+        logger.info("[Meta CTWA] Stored for the inbox, not in CRM | wa_id=%s",
+                    mask_phone_number(message.from_wa_id))
+        if msg_created:
+            from apps.communications import inbox
+
+            inbox.contact_message_arrived(conversation, message.text or f"[{message.message_type}]")
+        return ProcessResult(
+            status="processed",
+            conversation_id=str(conversation.pk) if conversation else "",
+            created_message=msg_created,
+            detail="not in CRM - waiting in the inbox",
+        )
 
     # ---- After the commit: nothing below may fail the write above ----
     logger.info(

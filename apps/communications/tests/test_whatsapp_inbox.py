@@ -114,6 +114,7 @@ def test_unread_counts_only_unseen_inbound(admin):
     assert row["unread"] == 2
     assert _get(WhatsAppInboxSummaryView, admin).data == {
         "unread_conversations": 1, "unread_messages": 2,
+        "not_in_crm": 0, "not_in_crm_unread": 0,
     }
 
 

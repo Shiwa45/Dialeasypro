@@ -1424,7 +1424,7 @@ class WhatsAppInboxSummaryView(APIView):
     def get(self, request):
         from apps.communications import inbox
 
-        return Response(inbox.summary(request.user))
+        return Response({**inbox.summary(request.user), **inbox.contact_summary(request.user)})
 
 
 def _inbox_lead(request, lead_id):
@@ -1499,3 +1499,151 @@ class WhatsAppInboxReadView(APIView):
                 lead_id_ref=lead.pk, kind=NotificationKind.WHATSAPP_REPLY, is_read=False,
             ).update(is_read=True, read_at=timezone.now())
         return Response({"cleared": cleared, **inbox.summary(request.user)})
+
+
+# ============================================================
+# Inbox: people who wrote in but are not in the CRM
+# ============================================================
+
+def _contact_row(conv):
+    return {
+        "conversation_id": str(conv.pk),
+        "name": conv.whatsapp_profile_name or "",
+        "phone": conv.contact_phone,
+        "business_number": conv.business_display_phone,
+        "ad_referred": conv.is_ad_referred,
+        "ad_name": conv.meta_ad_name,
+        "last_at": conv.wa_last_at,
+        "last_text": conv.wa_last_text or "",
+        "last_type": conv.wa_last_type or "",
+        "unread": conv.wa_unread,
+    }
+
+
+class WhatsAppInboxContactsView(generics.GenericAPIView):
+    """
+    GET /api/v1/comms/whatsapp/inbox/contacts/?unread=1&q=
+
+    People who wrote in on WhatsApp and are not leads, newest first. Their
+    messages wait here until someone adds them as a lead.
+    """
+
+    permission_classes = [IsAuthenticatedAgent]
+    pagination_class = StandardResultsSetPagination
+
+    def get(self, request):
+        from apps.communications import inbox
+
+        page = self.paginate_queryset(inbox.contacts(request.user, request.query_params))
+        return self.get_paginated_response([_contact_row(c) for c in page])
+
+
+def _contact_or_404(request, conversation_id):
+    from apps.communications import inbox
+
+    return inbox.contact_conversation(request.user, conversation_id)
+
+
+class WhatsAppInboxContactThreadView(APIView):
+    """GET /api/v1/comms/whatsapp/inbox/contacts/{conversation_id}/ — their messages."""
+
+    permission_classes = [IsAuthenticatedAgent]
+
+    def get(self, request, conversation_id):
+        from apps.communications import inbox
+        from apps.leads.models import Lead
+
+        conv = _contact_or_404(request, conversation_id)
+        if conv is None:
+            # Added as a lead meanwhile: send the client to the lead's thread.
+            from apps.communications.models import WhatsAppConversation
+
+            taken = WhatsAppConversation.objects.filter(pk=conversation_id, lead__isnull=False).first()
+            if taken is not None:
+                return Response({"error": "now_a_lead", "lead_id": taken.lead_id}, status=status.HTTP_409_CONFLICT)
+            return Response({"error": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        messages = inbox.contact_messages(conv)
+        last_inbound = max((m.created_at for m in messages if m.direction == "inbound"), default=None)
+        existing = Lead.objects.filter(phone=conv.contact_phone, is_deleted=False).values("pk", "name").first()
+        return Response({
+            "contact": {
+                "conversation_id": str(conv.pk),
+                "name": conv.whatsapp_profile_name or "",
+                "phone": conv.contact_phone,
+                "business_number": conv.business_display_phone,
+                "ad_referred": conv.is_ad_referred,
+                "ad_name": conv.meta_ad_name,
+                "campaign_name": conv.meta_campaign_name,
+            },
+            "existing_lead": existing,
+            "window": inbox.window(last_inbound),
+            "messages": WhatsAppMessageSerializer(messages, many=True).data,
+        })
+
+
+class WhatsAppInboxContactReadView(APIView):
+    """POST /api/v1/comms/whatsapp/inbox/contacts/{conversation_id}/read/"""
+
+    permission_classes = [IsAuthenticatedAgent]
+
+    def post(self, request, conversation_id):
+        from apps.communications import inbox
+
+        conv = _contact_or_404(request, conversation_id)
+        if conv is None:
+            return Response({"error": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        cleared = inbox.mark_contact_seen(conv)
+        return Response({"cleared": cleared, **inbox.summary(request.user), **inbox.contact_summary(request.user)})
+
+
+class WhatsAppInboxAddLeadView(APIView):
+    """
+    POST /api/v1/comms/whatsapp/inbox/contacts/{conversation_id}/add-lead/
+    Body (all optional): {"name": "...", "assigned_to": <agent id>, "campaign": <id>}
+
+    Makes the person a lead and gives it their chat. If a lead with their
+    number exists by now, that lead takes the chat and nothing is created.
+    Agents may only give the lead to themselves.
+    """
+
+    permission_classes = [IsAuthenticatedAgent]
+
+    def post(self, request, conversation_id):
+        from apps.authentication.models import Agent
+        from apps.communications import inbox
+        from apps.core.exceptions import PlanLimitExceededException
+        from apps.leads.models import Campaign
+
+        conv = _contact_or_404(request, conversation_id)
+        if conv is None:
+            from apps.communications.models import WhatsAppConversation
+
+            taken = WhatsAppConversation.objects.filter(pk=conversation_id, lead__isnull=False).first()
+            if taken is not None:
+                return Response({"lead_id": taken.lead_id, "created": False})
+            return Response({"error": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+
+        name = str(request.data.get("name") or "").strip()[:200]
+        assign_to = None
+        if (owner := request.data.get("assigned_to")) not in (None, ""):
+            if not getattr(request.user, "is_manager", False) and str(owner) != str(request.user.pk):
+                return Response({"error": "not_allowed",
+                                 "message": "Only a manager or admin can give the lead to someone else."},
+                                status=status.HTTP_403_FORBIDDEN)
+            assign_to = Agent.objects.filter(pk=owner, is_active=True).first()
+            if assign_to is None:
+                return Response({"error": "agent_not_found", "message": "That agent isn't active."},
+                                status=status.HTTP_400_BAD_REQUEST)
+        campaign = None
+        if (camp := request.data.get("campaign")) not in (None, ""):
+            campaign = Campaign.objects.filter(pk=camp, is_active=True).first()
+
+        try:
+            lead, created = inbox.add_lead_from_contact(
+                conv, request.user, name=name, assign_to=assign_to, campaign=campaign)
+        except PlanLimitExceededException:
+            raise
+        except inbox.AddLeadError as exc:
+            return Response({"error": "cannot_add", "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"lead_id": lead.pk, "lead_name": lead.name, "created": created},
+                        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)

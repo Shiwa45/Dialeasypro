@@ -312,6 +312,13 @@ class SendWhatsAppView(APIView):
                      "message": "That template is not an active, approved template."},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # A media header with no file, a header variable or a button that
+            # needs a value: Meta refuses every send of it, so say why now.
+            from apps.communications.whatsapp_ready import template_send_problem
+
+            if problem := template_send_problem(template):
+                return Response({"error": "template_not_usable", "message": problem},
+                                status=status.HTTP_400_BAD_REQUEST)
 
         from apps.communications.whatsapp_accounts import resolve_sender
         from apps.communications.whatsapp_ready import (
@@ -368,23 +375,47 @@ class SendWhatsAppView(APIView):
                 )
             variables = merged
 
-        send_single_whatsapp.apply_async(
-            kwargs={
-                "schema_name": connection.schema_name,
-                "lead_id": lead_id,
-                "message": serializer.validated_data.get("message", ""),
-                "template_id": template_id,
-                "sent_by_id": request.user.pk,
-                "variables": variables,
-                # The resolved sender, so the message goes out from the number
-                # the agent was shown even if the lead writes in meanwhile.
-                "account_id": sender.account.pk if sender.account is not None else None,
-            },
-            queue="notifications",
-        )
+        # Sent now, not queued: the person pressing Send sees what WhatsApp
+        # said. Queued, a refusal (template not found in Meta, no payment
+        # method, a variable missing) was retried in the background and then
+        # dropped — the screen said "sent" and the customer got nothing.
+        from apps.communications.providers.whatsapp import WhatsAppTemporaryError
+        from apps.communications.tasks import deliver_single_whatsapp
 
+        resolved_account = sender.account.pk if sender.account is not None else None
+        message_text = serializer.validated_data.get("message", "")
+        try:
+            msg = deliver_single_whatsapp(
+                lead, message=message_text, template=template if template_id is not None else None,
+                variables=variables, account_id=resolved_account, sent_by=request.user,
+            )
+        except WhatsAppTemporaryError:
+            # WhatsApp did not answer: try again in the background.
+            send_single_whatsapp.apply_async(
+                kwargs={
+                    "schema_name": connection.schema_name,
+                    "lead_id": lead_id,
+                    "message": message_text,
+                    "template_id": template_id,
+                    "sent_by_id": request.user.pk,
+                    "variables": variables,
+                    "account_id": resolved_account,
+                },
+                queue="notifications",
+            )
+            return Response({
+                "message": "WhatsApp is slow to answer — the message will be sent shortly.",
+                "status": "queued", "lead": lead.name,
+            }, status=status.HTTP_202_ACCEPTED)
+
+        if msg.status == "failed":
+            return Response(
+                {"error": "send_failed", "message": msg.error_message, "message_id": str(msg.pk)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response({
-            "message": "WhatsApp message queued.", "lead": lead.name,
+            "message": "WhatsApp message sent.", "status": "sent", "lead": lead.name,
+            "message_id": str(msg.pk),
             "sent_from": sender.account.sender_label if sender.account is not None else None,
         })
 

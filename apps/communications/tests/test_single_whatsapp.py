@@ -42,7 +42,9 @@ def _send(agent, **data):
     request = APIRequestFactory().post("/api/v1/comms/whatsapp/send/", data, format="json")
     force_authenticate(request, user=agent)
     request.has_feature = lambda key: True
-    with patch("apps.communications.tasks.send_single_whatsapp.apply_async") as queued:
+    # The view sends straight away now; the delivery itself is tested below.
+    with patch("apps.communications.tasks.deliver_single_whatsapp",
+               return_value=MagicMock(status="sent", pk="m1")) as queued:
         response = SendWhatsAppView.as_view()(request)
     return response, queued
 
@@ -108,7 +110,7 @@ def test_an_unmapped_template_is_sent_with_typed_values(agent, lead):
     response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk,
                                        variables=["Ravi", " Friday 11am "])
     assert response.status_code == 200, response.data
-    assert queued.call_args.kwargs["kwargs"]["variables"] == ["Ravi", "Friday 11am"]
+    assert queued.call_args.kwargs["variables"] == ["Ravi", "Friday 11am"]
 
 
 def test_a_blank_value_falls_back_to_the_mapping(agent, lead):
@@ -116,7 +118,7 @@ def test_a_blank_value_falls_back_to_the_mapping(agent, lead):
     response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk,
                                        variables=["", "Friday"])
     assert response.status_code == 200, response.data
-    assert queued.call_args.kwargs["kwargs"]["variables"] == ["Ravi", "Friday"]
+    assert queued.call_args.kwargs["variables"] == ["Ravi", "Friday"]
 
     response, queued = _send_connected(agent, lead_id=lead.pk, template_id=template.pk, variables=["", ""])
     assert response.status_code == 400 and "{{2}}" in response.data["message"]

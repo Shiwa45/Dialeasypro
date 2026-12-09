@@ -38,6 +38,11 @@ class WhatsAppError(Exception):
     """A send failed. Carries the provider's own message where we could read it."""
 
 
+class WhatsAppTemporaryError(WhatsAppError):
+    """The provider could not be reached, or failed on its side (5xx): worth retrying.
+    Anything else is a refusal — sending the same thing again gets the same answer."""
+
+
 class WhatsAppProviderBase:
     """Abstract base. Subclasses read what they need from `credentials`."""
 
@@ -81,9 +86,10 @@ class WhatsAppProviderBase:
         try:
             resp = requests.post(url, headers=headers, json=json, data=data, timeout=TIMEOUT)
         except requests.RequestException as exc:
-            raise WhatsAppError(f"Network error talking to WhatsApp provider: {exc}") from exc
+            raise WhatsAppTemporaryError(f"Network error talking to WhatsApp provider: {exc}") from exc
         if resp.status_code >= 400:
-            raise WhatsAppError(
+            error = WhatsAppTemporaryError if resp.status_code >= 500 else WhatsAppError
+            raise error(
                 f"{self.__class__.__name__} HTTP {resp.status_code}: {resp.text[:300]}"
             )
         try:

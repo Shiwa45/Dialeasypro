@@ -184,12 +184,13 @@ def test_a_lead_on_a_disconnected_number_falls_back_to_the_default(lead):
 def test_one_click_send_queues_the_picked_number(agent, lead):
     _account("Sales")
     support = _account("Support")
-    with patch("apps.communications.tasks.send_single_whatsapp.apply_async") as queued:
+    with patch("apps.communications.tasks.deliver_single_whatsapp",
+               return_value=MagicMock(status="sent", pk="m1")) as sent:
         response = _call(SendWhatsAppView, "post", agent,
                          {"lead_id": lead.pk, "message": "Hi", "account_id": support.pk})
     assert response.status_code == 200
     assert response.data["sent_from"].startswith("Support")
-    assert queued.call_args.kwargs["kwargs"]["account_id"] == support.pk
+    assert sent.call_args.kwargs["account_id"] == support.pk
 
 
 def test_one_click_send_refuses_a_template_from_another_number(agent, lead):

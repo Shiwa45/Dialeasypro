@@ -215,9 +215,12 @@ def _send_campaign_message(campaign, recipient, provider_service, provider_slug,
             **template_send_options(template),
         )
     except Exception as exc:  # noqa: BLE001 — one recipient must not stop the run
+        from apps.communications.meta_errors import explain
+        from apps.communications.providers.whatsapp import WhatsAppError
+
         logger.warning(f"[WA Campaign] Failed for {recipient.phone}: {exc}")
         recipient.status = "failed"
-        recipient.error_message = str(exc)[:500]
+        recipient.error_message = (explain(str(exc)) if isinstance(exc, WhatsAppError) else str(exc))[:500]
         recipient.save(update_fields=["status", "error_message"])
         return False
 
@@ -598,54 +601,52 @@ def send_sms_chunk(self, schema_name: str, campaign_id: str, recipient_ids: list
 # Single message tasks
 # ============================================================
 
-@shared_task(base=TenantAwareTask, bind=True, max_retries=3)
-def send_single_whatsapp(self, schema_name: str, lead_id: int, message: str,
-                          template_id: int = None, sent_by_id: int = None,
-                          variables: list = None, account_id: int = None):
+def deliver_single_whatsapp(lead, *, message: str = "", template=None, variables=None,
+                            account_id=None, sent_by=None):
     """
-    Send a single WhatsApp message to one lead (click-to-send from lead detail).
+    Send one WhatsApp message to a lead now, and record it on the lead's
+    thread either way. Returns the WhatsAppMessage: status "sent", or "failed"
+    with the reason in words an agent can act on.
 
-    `account_id` is the number the agent picked; without one the message goes
-    out from the template's account, the number the lead last wrote to, or the
-    default (see whatsapp_accounts.resolve_sender).
+    Raises WhatsAppTemporaryError when the provider could not be reached (or
+    failed on its side): the caller may retry. Every other failure — Meta
+    refusing the template, a missing payment method, an unregistered number —
+    is recorded as failed, because sending the same thing again gets the same
+    answer. Those failures used to be retried three times in the background
+    and then dropped without a trace: the agent saw "sent" and the customer
+    got nothing.
     """
+    from apps.communications.meta_errors import explain
     from apps.communications.models import WhatsAppMessage, WhatsAppTemplate
-    from apps.leads.models import Lead, LeadActivity
+    from apps.communications.providers.whatsapp import WhatsAppError, WhatsAppTemporaryError
+    from apps.communications.whatsapp_accounts import resolve_sender
+    from apps.communications.whatsapp_ready import NOT_CONNECTED_REASON, mock_allowed
+    from apps.leads.models import LeadActivity
+
+    sender = resolve_sender(account_id=account_id, template=template, lead=lead)
+    account = sender.account
+    kind = "template" if template else "text"
+
+    def failed(reason: str, provider: str = "mock"):
+        return WhatsAppMessage.objects.create(
+            lead=lead, sent_by=sent_by, direction="outbound", message_type=kind,
+            content=(template.render_with(variables) if template and variables is not None
+                     else template.render(lead) if template else message),
+            template=template, provider=provider, status="failed",
+            error_message=str(reason)[:500], account=account,
+        )
 
     try:
-        lead = Lead.objects.get(pk=lead_id, is_deleted=False)
-        template = WhatsAppTemplate.objects.get(pk=template_id) if template_id else None
-        sent_by = None
-        if sent_by_id:
-            from apps.authentication.models import Agent
-            sent_by = Agent.objects.filter(pk=sent_by_id).first()
-
-        from apps.communications.whatsapp_accounts import resolve_sender
-
-        sender = resolve_sender(account_id=account_id, template=template, lead=lead)
-        account = sender.account
         provider_service, provider_slug = _get_whatsapp_provider(account)
+    except WhatsAppError as exc:
+        return failed(f"This WhatsApp number's settings are incomplete: {exc}")
+    if sender.error or (provider_slug == "mock" and not mock_allowed()):
+        # Not retried: retrying cannot connect WhatsApp.
+        return failed(sender.error or NOT_CONNECTED_REASON)
 
-        from apps.communications.whatsapp_ready import NOT_CONNECTED_REASON, mock_allowed
-
-        if sender.error or (provider_slug == "mock" and not mock_allowed()):
-            # Recorded as FAILED so the lead's thread says what happened, and
-            # not retried: retrying cannot connect WhatsApp.
-            WhatsAppMessage.objects.create(
-                lead=lead, sent_by=sent_by, direction="outbound",
-                message_type="template" if template else "text",
-                content=template.render(lead) if template else message,
-                template=template, provider="mock", status="failed",
-                error_message=(sender.error or NOT_CONNECTED_REASON)[:500],
-                account=account,
-            )
-            return
-
+    try:
         if template:
-            # The values the agent filled in when the app sends them; the
-            # template's mapping otherwise. They used to be discarded in
-            # favour of the mapping — empty when a template had none — while
-            # the agent's text was stored as if it had been sent.
+            # The values the agent filled in; the template's mapping otherwise.
             values = variables if variables is not None else _extract_variables(template, lead)
             msg_id = provider_service.send_template(
                 phone=lead.phone,
@@ -657,29 +658,79 @@ def send_single_whatsapp(self, schema_name: str, lead_id: int, message: str,
             message = template.render_with(values)
         else:
             msg_id = provider_service.send_text(phone=lead.phone, message=message)
+    except WhatsAppTemporaryError:
+        raise
+    except WhatsAppError as exc:
+        logger.warning(f"[WA Single] Refused for lead {lead.pk}: {exc}")
+        return failed(explain(str(exc)), provider=provider_slug)
 
+    msg = WhatsAppMessage.objects.create(
+        lead=lead, sent_by=sent_by, direction="outbound",
+        message_type=kind, content=message, template=template,
+        provider=provider_slug,
+        provider_message_id=msg_id, status="sent", sent_at=timezone.now(),
+        account=account,
+    )
+    if template:
+        from django.db.models import F
+        WhatsAppTemplate.objects.filter(pk=template.pk).update(usage_count=F("usage_count") + 1)
+    LeadActivity.objects.create(
+        lead=lead, activity_type="whatsapp",
+        description=f"WhatsApp sent: {message[:80]}",
+        performed_by=sent_by,
+    )
+    lead.log_contact(contact_type="whatsapp")
+    logger.info(f"[WA] Sent to lead {lead.pk}")
+    return msg
+
+
+@shared_task(base=TenantAwareTask, bind=True, max_retries=3)
+def send_single_whatsapp(self, schema_name: str, lead_id: int, message: str,
+                          template_id: int = None, sent_by_id: int = None,
+                          variables: list = None, account_id: int = None):
+    """
+    Send a single WhatsApp message to one lead in the background (the app's
+    send, workflows, and the retry of a send WhatsApp did not answer).
+    Only a provider that could not be reached is retried; a refusal is
+    recorded on the lead's thread with the reason.
+    """
+    from apps.communications.models import WhatsAppMessage, WhatsAppTemplate
+    from apps.communications.providers.whatsapp import WhatsAppTemporaryError
+    from apps.leads.models import Lead
+
+    lead = Lead.objects.filter(pk=lead_id, is_deleted=False).first()
+    if lead is None:
+        logger.warning(f"[WA Single] Lead {lead_id} not found in {schema_name}")
+        return
+    template = WhatsAppTemplate.objects.filter(pk=template_id).first() if template_id else None
+    sent_by = None
+    if sent_by_id:
+        from apps.authentication.models import Agent
+        sent_by = Agent.objects.filter(pk=sent_by_id).first()
+
+    try:
+        deliver_single_whatsapp(lead, message=message, template=template, variables=variables,
+                                account_id=account_id, sent_by=sent_by)
+    except WhatsAppTemporaryError as exc:
+        if self.request.retries >= self.max_retries:
+            WhatsAppMessage.objects.create(
+                lead=lead, sent_by=sent_by, direction="outbound",
+                message_type="template" if template else "text",
+                content=template.render(lead) if template else message,
+                template=template, provider="meta_cloud", status="failed",
+                error_message=f"WhatsApp did not answer after several tries: {exc}"[:500],
+            )
+            return
+        raise self.retry(exc=exc, countdown=30 * (self.request.retries + 1))
+    except Exception as exc:  # noqa: BLE001 — never lose a send without a trace
+        logger.error(f"[WA Single] Failed for lead {lead_id}: {exc}", exc_info=True)
         WhatsAppMessage.objects.create(
             lead=lead, sent_by=sent_by, direction="outbound",
             message_type="template" if template else "text",
-            content=message, template=template,
-            provider=provider_slug,
-            provider_message_id=msg_id, status="sent", sent_at=timezone.now(),
-            account=account,
+            content=message or (template.name if template else ""),
+            template=template, provider="meta_cloud", status="failed",
+            error_message=f"Could not send: {exc}"[:500],
         )
-        if template:
-            from django.db.models import F
-            WhatsAppTemplate.objects.filter(pk=template.pk).update(usage_count=F("usage_count") + 1)
-        LeadActivity.objects.create(
-            lead=lead, activity_type="whatsapp",
-            description=f"WhatsApp sent: {message[:80]}",
-            performed_by=sent_by,
-        )
-        lead.log_contact(contact_type="whatsapp")
-        logger.info(f"[WA] Sent to {lead.phone} ({schema_name})")
-
-    except Exception as exc:
-        logger.error(f"[WA Single] Failed: {exc}")
-        raise self.retry(exc=exc, countdown=30 * (self.request.retries + 1))
 
 
 @shared_task(base=TenantAwareTask, bind=True, max_retries=3)

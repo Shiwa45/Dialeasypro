@@ -155,9 +155,16 @@ final _routerProvider = Provider<GoRouter>((ref) {
       // First run: send the agent through permissions and call-recording setup
       // before they start dialling, rather than letting them discover later
       // that nothing was recorded.
+      //
+      // While first-run setup is unfinished nothing else may redirect: the
+      // call-tracking step below used to send /setup to /call-tracking, which
+      // sent it straight back to /setup — a redirect loop that go_router
+      // ends with its error page, the "404 Page not found" agents saw as soon
+      // as the admin switched call tracking on. Setup finishes first, then
+      // call tracking asks for its permissions.
       final isSetupPath = loc == '/setup';
-      if (!SetupService.instance.isCompleteSync && !isSetupPath) {
-        return '/setup';
+      if (!SetupService.instance.isCompleteSync) {
+        return isSetupPath ? null : '/setup';
       }
 
       // Call tracking switched on by the admin: the agent allows call-log

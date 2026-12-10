@@ -17,7 +17,9 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 
 from apps.core.views import HealthCheckView
-from apps.integrations.meta_connect_views import MetaOAuthCallbackView, MetaPlatformLeadgenWebhookView
+from apps.integrations.meta_connect_views import (
+    MetaOAuthCallbackView, MetaPlatformLeadgenWebhookView, MetaPlatformWhatsAppWebhookView,
+)
 from apps.plans.webhooks import RazorpayWebhookView
 
 admin.site.site_header = "TeleCRM Super Admin"
@@ -38,6 +40,10 @@ urlpatterns = [
     # One redirect URI and one webhook for every tenant (routed by Page id).
     path("api/v1/public/meta/oauth/callback/", MetaOAuthCallbackView.as_view(), name="meta_oauth_callback"),
     path("api/v1/public/meta/leadgen/", MetaPlatformLeadgenWebhookView.as_view(), name="meta_leadgen_webhook"),
+    # "Connect WhatsApp" (Embedded Signup): one WhatsApp webhook for every
+    # tenant's number, routed by phone number id.
+    path("api/v1/public/meta/whatsapp/", MetaPlatformWhatsAppWebhookView.as_view(),
+         name="meta_platform_whatsapp_webhook"),
 
     # ---- Public API (no auth required) ---------------------
     # Includes: /register/, /check-subdomain/, /plans/

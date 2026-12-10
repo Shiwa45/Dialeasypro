@@ -62,6 +62,9 @@ class WhatsAppConfigSerializer(serializers.ModelSerializer):
     # the settings list so it needs no second request.
     agents = _ActiveAgentField(many=True, required=False)
     agent_names = serializers.SerializerMethodField()
+    # How the number was connected: by hand, or with "Connect WhatsApp"
+    # (and then whether it is shared with the WhatsApp Business app).
+    connection = serializers.SerializerMethodField()
 
     class Meta:
         model = WhatsAppConfig
@@ -75,13 +78,25 @@ class WhatsAppConfigSerializer(serializers.ModelSerializer):
             "inbound_assign_to", "reopen_lead_on_inbound", "graph_api_version",
             "last_webhook_at", "last_webhook_error", "total_inbound_messages",
             "webhook",
-            "agents", "agent_names",
+            "agents", "agent_names", "connection",
         ]
         read_only_fields = [
             "id", "phone_number_id", "business_account_id", "is_default",
             "is_active", "last_verified_at", "last_error", "updated_at",
             "last_webhook_at", "last_webhook_error", "total_inbound_messages",
         ]
+
+    def get_connection(self, obj) -> dict:
+        from apps.communications import embedded_signup
+
+        if not embedded_signup.is_platform_account(obj):
+            return {"via": "manual", "coexistence": False}
+        creds = obj.credentials or {}
+        out = {"via": "embedded_signup", "coexistence": bool(creds.get("coexistence")),
+               "connected_at": creds.get("connected_at", "")}
+        if out["coexistence"]:
+            out["sync"] = embedded_signup.sync_state(obj)
+        return out
 
     def get_agent_names(self, obj) -> list:
         if not obj.pk:

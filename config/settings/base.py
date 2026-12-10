@@ -530,6 +530,17 @@ META_LOGIN_SCOPES = config(
 # app's "Valid OAuth Redirect URIs". Blank = https://<BASE_DOMAIN>/api/v1/public/meta/oauth/callback/
 META_OAUTH_REDIRECT_URI = config("META_OAUTH_REDIRECT_URI", default="")
 
+# ---- WhatsApp Embedded Signup ("Connect WhatsApp") --------
+# The platform's Tech Provider app onboards a tenant's WhatsApp number in a
+# Meta popup — including a number that stays on the WhatsApp Business app
+# (coexistence). Blank META_WA_ES_CONFIG_ID hides the button. The app defaults
+# to META_APP_ID / META_APP_SECRET; set these only if WhatsApp uses another app.
+# Every onboarded number's events arrive on one webhook —
+# https://<BASE_DOMAIN>/api/v1/public/meta/whatsapp/ — routed by phone number.
+META_WA_ES_CONFIG_ID = config("META_WA_ES_CONFIG_ID", default="")
+META_WA_APP_ID = config("META_WA_APP_ID", default="")
+META_WA_APP_SECRET = config("META_WA_APP_SECRET", default="")
+
 # ---- Meta Graph API version --------------------------------
 # Read by the Click-to-WhatsApp integration for every Graph call it makes, so
 # a version bump is a config change and never a code change. The default

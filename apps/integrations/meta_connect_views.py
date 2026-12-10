@@ -506,3 +506,90 @@ class MetaPlatformLeadgenWebhookView(View):
                 queued += 1
         logger.info("[MetaConnect] leadgen webhook: queued=%s unrouted=%s", queued, unrouted)
         return HttpResponse("OK")
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class MetaPlatformWhatsAppWebhookView(View):
+    """
+    GET/POST /api/v1/public/meta/whatsapp/
+
+    The one WhatsApp webhook of the platform's Tech Provider app (object:
+    whatsapp_business_account). Every number a tenant connected with "Connect
+    WhatsApp" posts here: customer messages, delivery receipts, template
+    reviews, and — for numbers still on the WhatsApp Business app — messages
+    sent from the phone and the phone's chat history.
+
+    Checks Meta's signature with the platform app secret, splits the delivery
+    by tenant (tenants.WhatsAppNumberRoute: phone number id, else the WhatsApp
+    Business Account id), logs each tenant's share in its own schema and
+    queues it on the same path as a tenant's own webhook. Answers 200 quickly.
+    """
+
+    def get(self, request):
+        mode = request.GET.get("hub.mode")
+        token = request.GET.get("hub.verify_token") or ""
+        expected = settings.META_VERIFY_TOKEN or ""
+        if mode == "subscribe" and expected and hmac.compare_digest(token, expected):
+            return HttpResponse(request.GET.get("hub.challenge", ""), content_type="text/plain")
+        return HttpResponse("Forbidden", status=403)
+
+    def post(self, request):
+        from django_tenants.utils import schema_context
+
+        from apps.communications.embedded_signup import app_secret
+        from apps.core.constants import LeadSource
+        from apps.integrations.models import WebhookLog
+        from apps.integrations.tasks import process_meta_whatsapp_webhook
+        from apps.tenants.models import WhatsAppNumberRoute
+
+        secret = app_secret()
+        signature = request.headers.get("X-Hub-Signature-256", "")
+        expected = "sha256=" + hmac.new(secret.encode(), request.body, hashlib.sha256).hexdigest()
+        if not secret or not hmac.compare_digest(expected, signature):
+            logger.warning("[Connect WhatsApp] webhook with a bad or missing signature refused")
+            return HttpResponse("Unauthenticated webhook", status=401)
+
+        try:
+            payload = json.loads(request.body or b"{}")
+        except json.JSONDecodeError:
+            return HttpResponse("Bad JSON", status=400)
+        if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
+            return HttpResponse("OK")
+
+        by_number, by_waba = {}, {}
+        for route in WhatsAppNumberRoute.objects.select_related("tenant"):
+            by_number[route.phone_number_id] = route.tenant.schema_name
+            by_waba.setdefault(route.waba_id, route.tenant.schema_name)
+
+        shares: dict[str, dict[str, list]] = {}
+        unrouted = 0
+        for entry in payload.get("entry") or []:
+            if not isinstance(entry, dict):
+                continue
+            waba_id = str(entry.get("id") or "")
+            for change in entry.get("changes") or []:
+                if not isinstance(change, dict):
+                    continue
+                value = change.get("value") or {}
+                pnid = str(((value.get("metadata") or {}) if isinstance(value, dict) else {}).get("phone_number_id") or "")
+                schema = by_number.get(pnid) or by_waba.get(waba_id)
+                if not schema:
+                    unrouted += 1
+                    continue
+                shares.setdefault(schema, {}).setdefault(waba_id, []).append(change)
+
+        for schema, wabas in shares.items():
+            share = {
+                "object": "whatsapp_business_account",
+                "entry": [{"id": waba, "changes": changes} for waba, changes in wabas.items()],
+            }
+            with schema_context(schema):
+                log = WebhookLog.objects.create(
+                    source=LeadSource.META_CTWA, method="POST",
+                    headers={"X-Routed-By": "platform-whatsapp-webhook"}, payload=share,
+                )
+            process_meta_whatsapp_webhook.delay(schema, str(log.pk))
+
+        if unrouted:
+            logger.info("[Connect WhatsApp] webhook: %s change(s) for numbers no workspace connected", unrouted)
+        return HttpResponse("OK")

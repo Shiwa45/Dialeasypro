@@ -17,6 +17,7 @@ from apps.communications.views import (
     WhatsAppInboxContactsView, WhatsAppInboxContactThreadView, WhatsAppInboxContactReadView,
     WhatsAppInboxAddLeadView,
     CampaignAudiencePreviewView,
+    WhatsAppEmbeddedSignupView, WhatsAppAccountCoexSyncView,
 )
 
 urlpatterns = [
@@ -35,6 +36,10 @@ urlpatterns = [
          name="api_wa_account_meta_numbers"),
     path("whatsapp/accounts/<int:pk>/receive-setup/", WhatsAppAccountReceiveSetupView.as_view(),
          name="api_wa_account_receive_setup"),
+    # "Connect WhatsApp" (Meta Embedded Signup, incl. WhatsApp Business app numbers).
+    path("whatsapp/embedded-signup/", WhatsAppEmbeddedSignupView.as_view(), name="api_wa_embedded_signup"),
+    path("whatsapp/accounts/<int:pk>/coex-sync/", WhatsAppAccountCoexSyncView.as_view(),
+         name="api_wa_account_coex_sync"),
     path("whatsapp/senders/", WhatsAppSendersView.as_view(), name="api_wa_senders"),
     # The inbox: leads who have written in, and what is unread.
     path("whatsapp/inbox/", WhatsAppInboxView.as_view(), name="api_wa_inbox"),

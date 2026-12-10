@@ -1102,4 +1102,15 @@ def process_payload(payload: dict, config, webhook_log=None) -> dict:
                 update.message_id, exc, exc_info=True,
             )
 
+    # A number also used on the WhatsApp Business app (coexistence): messages
+    # sent from the phone, and the phone's chat history.
+    try:
+        from apps.integrations.meta_coexistence import process as process_coexistence
+
+        summary["coexistence"] = process_coexistence(payload, config)
+    except Exception as exc:  # noqa: BLE001 — never sink the messages in this delivery
+        summary["errors"] += 1
+        summary["last_error"] = str(exc)[:500]
+        logger.error("[Meta CTWA] Coexistence webhook failed: %s", exc, exc_info=True)
+
     return summary

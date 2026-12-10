@@ -521,3 +521,35 @@ class MetaPageRoute(models.Model):
 
     def __str__(self):
         return f"Page {self.page_name or self.page_id} → {self.tenant.schema_name}"
+
+
+class WhatsAppNumberRoute(models.Model):
+    """
+    Which tenant a WhatsApp number onboarded with "Connect WhatsApp" belongs to.
+
+    Embedded Signup connects every tenant's number to the platform's one Meta
+    app, and a Meta app has one WhatsApp webhook URL. Meta posts every such
+    number's messages there (the public domain); each delivery names the
+    business number (phone_number_id) and its WhatsApp Business Account, and
+    this table turns either into the tenant whose schema the message belongs in.
+
+    One number, one tenant: a second workspace connecting the same number is
+    refused rather than silently taking its messages.
+    """
+
+    phone_number_id = models.CharField(max_length=50, unique=True)
+    waba_id = models.CharField(max_length=50, db_index=True)
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="whatsapp_numbers")
+    display_phone = models.CharField(max_length=25, blank=True, default="")
+    coexistence = models.BooleanField(
+        default=False, help_text="Also used on the WhatsApp Business app (coexistence).",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "WhatsApp number route"
+        verbose_name_plural = "WhatsApp number routes"
+
+    def __str__(self):
+        return f"WhatsApp {self.display_phone or self.phone_number_id} → {self.tenant.schema_name}"

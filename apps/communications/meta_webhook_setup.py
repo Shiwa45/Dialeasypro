@@ -91,6 +91,14 @@ def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> di
             f"{account.label} sends through {account.get_provider_display()}. Set up replies in that "
             "provider's console with the webhook URL shown for it."
         )
+    from apps.communications import embedded_signup
+
+    if embedded_signup.is_platform_account(account):
+        # Connected with "Connect WhatsApp": the platform app's one webhook
+        # already delivers this number's messages. Re-pointing that app's
+        # webhook here would take every other workspace's messages with it.
+        return {"app_id": embedded_signup.app_id(), "callback_url": embedded_signup.webhook_url(),
+                "fields": FIELDS, "other_numbers": 0, "already_connected": True}
     creds = dict(account.credentials or {})
     token = creds.get("access_token")
     waba = account.business_account_id or creds.get("business_account_id")
@@ -110,6 +118,11 @@ def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> di
     app_id = str(app.get("id") or "")
     if not app_id:
         raise WebhookSetupError("Meta did not say which app this access token belongs to.")
+    if app_id == embedded_signup.app_id():
+        raise WebhookSetupError(
+            "This access token was made in DialSathi's own Meta app, which serves every workspace. "
+            "Connect the number with the Connect WhatsApp button instead."
+        )
 
     # The App secret belongs to the Meta APP, not to the number: every number
     # whose token comes from the same app shares it. So a second number needs

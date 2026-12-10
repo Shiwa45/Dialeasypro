@@ -1192,6 +1192,9 @@ class WhatsAppAccountDetailView(APIView):
             )
         label = config.label
         _audit_account(request, config, f"Disconnected WhatsApp number {label}")
+        from apps.communications import embedded_signup
+
+        embedded_signup.forget_route(config)
         config.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1678,3 +1681,92 @@ class WhatsAppInboxAddLeadView(APIView):
             return Response({"error": "cannot_add", "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"lead_id": lead.pk, "lead_name": lead.name, "created": created},
                         status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+# ============================================================
+# "Connect WhatsApp" — Meta Embedded Signup (see embedded_signup.py)
+# ============================================================
+
+class WhatsAppEmbeddedSignupView(APIView):
+    """
+    GET  /api/v1/comms/whatsapp/embedded-signup/
+         → {enabled, app_id, config_id, graph_version}: what the page needs to
+           open Meta's popup. Not secret.
+    POST /api/v1/comms/whatsapp/embedded-signup/
+         {code, waba_id, phone_number_id?, coexistence?, label?}
+         → the connected account, and what was done.
+
+    Admin-only. The popup's code lives about 30 seconds, so the page posts it
+    straight away.
+    """
+
+    permission_classes = [IsAuthenticatedAgent, IsTenantAdmin]
+
+    def get(self, request):
+        from apps.communications import embedded_signup as es
+
+        _require_whatsapp_feature(request)
+        return Response({
+            "enabled": es.is_configured(),
+            "app_id": es.app_id() if es.is_configured() else "",
+            "config_id": es.config_id() if es.is_configured() else "",
+            "graph_version": es.graph_version(),
+        })
+
+    def post(self, request):
+        from apps.communications import embedded_signup as es
+        from apps.communications.whatsapp_accounts import can_add_account
+
+        _require_whatsapp_feature(request)
+        data = request.data or {}
+        try:
+            result = es.finish(
+                code=str(data.get("code") or ""),
+                waba_id=str(data.get("waba_id") or ""),
+                phone_number_id=str(data.get("phone_number_id") or ""),
+                coexistence=bool(data.get("coexistence")),
+                label=str(data.get("label") or ""),
+                allow_new_account=can_add_account(request),
+            )
+        except es.SignupError as exc:
+            return Response({"error": "connect_failed", "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        account = result.pop("account")
+        _audit_account(
+            request, account,
+            f"Connected WhatsApp {account.display_phone} with Connect WhatsApp"
+            + (" (also on the WhatsApp Business app)" if result["coexistence"] else ""),
+        )
+        return Response({
+            **result,
+            "account": WhatsAppConfigSerializer(account, context={"request": request}).data,
+        })
+
+
+class WhatsAppAccountCoexSyncView(APIView):
+    """
+    POST /api/v1/comms/whatsapp/accounts/{id}/coex-sync/
+
+    Ask Meta again for the WhatsApp Business app's contacts and chat history
+    (only a sync that has not been accepted yet; Meta allows it within 24
+    hours of connecting).
+    """
+
+    permission_classes = [IsAuthenticatedAgent, IsTenantAdmin]
+
+    def post(self, request, pk):
+        from apps.communications import embedded_signup as es
+
+        _require_whatsapp_feature(request)
+        account = _account_or_404(pk)
+        if not (account.credentials or {}).get("coexistence"):
+            return Response({"error": "not_coexistence",
+                             "message": "This number is not shared with the WhatsApp Business app."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not es.sync_state(account).get("can_retry"):
+            return Response({"error": "sync_window_closed",
+                             "message": "Meta only allows this within 24 hours of connecting. "
+                                        "Disconnect the number on the phone and run Connect WhatsApp again."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        sync = es.start_sync(account)
+        account.refresh_from_db()
+        return Response({"sync": sync, "state": es.sync_state(account)})

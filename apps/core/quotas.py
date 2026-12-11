@@ -228,6 +228,58 @@ def note_leads_created(n: int = 1):
             pass
 
 
+def lead_allowance_detail() -> dict:
+    """
+    The tenant's lead caps in plain numbers, for screens and error messages:
+    total active leads (plan or the tenant's override) and leads created today.
+    Each part is {"limit", "used", "remaining"}; limit/remaining are None when
+    uncapped. `blocked_by` names the cap that stops the next lead, if any.
+    """
+    plan = current_plan()
+    total, today = _lead_counts()
+    total_cap = lead_limit(plan) if plan is not None else None
+    daily_cap = (getattr(plan, "max_leads_per_day", None) or None) if plan is not None else None
+
+    def part(cap, used):
+        return {"limit": cap, "used": used, "remaining": None if cap is None else max(cap - used, 0)}
+
+    detail = {
+        "total": part(total_cap, total),
+        "today": part(daily_cap, today),
+        "plan": getattr(plan, "name", None),
+        "overridden": bool(current_tenant() and current_tenant().max_leads_override is not None),
+    }
+    remaining = [p["remaining"] for p in (detail["total"], detail["today"]) if p["remaining"] is not None]
+    detail["can_add"] = None if not remaining else min(remaining)
+    detail["blocked_by"] = (
+        "total" if detail["total"]["remaining"] == 0
+        else "today" if detail["today"]["remaining"] == 0
+        else None
+    )
+    return detail
+
+
+def lead_limit_message(skipped: int, detail: dict | None = None) -> str:
+    """Why rows were not imported, in words a client can act on."""
+    detail = detail or lead_allowance_detail()
+    t, d = detail["total"], detail["today"]
+    room = []
+    if t["limit"] is not None:
+        room.append(f"{t['used']:,} of {t['limit']:,} total leads used (room for {t['remaining']:,})")
+    if d["limit"] is not None:
+        room.append(f"{d['used']:,} of {d['limit']:,} added today (room for {d['remaining']:,}; resets at midnight)")
+    daily_binds = d["remaining"] is not None and (t["remaining"] is None or d["remaining"] < t["remaining"])
+    advice = (
+        "Import the rest tomorrow, or ask your account manager to raise the daily limit."
+        if daily_binds else
+        "Delete leads you no longer need, or ask your account manager to raise the total limit."
+    )
+    msg = f"Lead limit reached — {skipped:,} row(s) not imported."
+    if room:
+        msg += " Before this import: " + "; ".join(room) + "."
+    return f"{msg} {advice}"
+
+
 def remaining_lead_allowance() -> int | None:
     """
     How many more leads may be created right now (None = unlimited/no plan).

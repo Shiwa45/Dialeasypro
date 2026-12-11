@@ -645,11 +645,14 @@ class LeadImportJobSerializer(serializers.ModelSerializer):
             "campaign",
             "auto_assign", "assign_method", "assign_to_agents",
             "assign_max_per_agent", "assignment_result",
+            # Why rows failed ({row, data, error}; at most 500) — shown on the
+            # import screen and downloadable, so a client can fix and re-upload.
+            "row_errors",
         ]
         read_only_fields = [
             "id", "status", "total_rows", "processed_rows",
             "successful_rows", "failed_rows", "duplicate_rows",
-            "completed_at", "created_at", "assignment_result",
+            "completed_at", "created_at", "assignment_result", "row_errors",
         ]
 
     def get_batch_label(self, obj) -> str | None:

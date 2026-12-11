@@ -9,6 +9,7 @@ from django.urls import path
 from apps.leads.campaigns import CampaignDetailView, CampaignListCreateView, LeadBulkCampaignView
 
 from apps.leads.views import (
+    LeadLimitsView,
     LeadExportView,
     AvailableQueuesView,
     CallQueueDetailView,

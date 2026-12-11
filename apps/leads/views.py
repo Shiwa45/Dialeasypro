@@ -1963,3 +1963,20 @@ class LeadBatchStatsView(APIView):
             ],
             "by_status": by_status,
         })
+
+
+class LeadLimitsView(APIView):
+    """
+    GET /api/v1/leads/limits/
+
+    The workspace's lead caps and what is left: total active leads (the plan's
+    limit, or the one the platform set for this workspace) and leads added
+    today. Shown in Settings → Lead Limits and on the import screen.
+    """
+
+    permission_classes = [IsManagerOrAdmin]
+
+    def get(self, request):
+        from apps.core.quotas import lead_allowance_detail
+
+        return Response(lead_allowance_detail())

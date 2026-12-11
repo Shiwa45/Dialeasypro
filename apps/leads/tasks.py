@@ -239,7 +239,7 @@ def process_lead_import(self, schema_name: str, import_job_id: str):
     # --- Plan capacity ----------------------------------------
     # Truncate to what the plan still allows rather than failing the whole job:
     # importing 900 of 1000 rows is far more useful than importing none.
-    from apps.core.quotas import note_leads_created, remaining_lead_allowance
+    from apps.core.quotas import lead_limit_message, note_leads_created, remaining_lead_allowance
 
     allowance = remaining_lead_allowance()
     if allowance is not None and len(leads_to_create) > allowance:
@@ -251,10 +251,7 @@ def process_lead_import(self, schema_name: str, import_job_id: str):
         row_errors.append({
             "row": "-",
             "data": "",
-            "error": (
-                f"Plan lead limit reached — {skipped} row(s) not imported. "
-                f"Upgrade your plan to import more."
-            ),
+            "error": lead_limit_message(skipped),
         })
         logger.warning(f"[Import] job={job.pk} truncated {skipped} rows (plan limit)")
 

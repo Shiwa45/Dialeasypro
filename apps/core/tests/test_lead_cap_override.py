@@ -60,3 +60,41 @@ def test_override_raises_the_cap_for_this_tenant_only(tenant):
     # The daily cap still applies: 100 a day minus the 2 created today.
     assert remaining_lead_allowance() == 98
     assert Plan.objects.get(slug="lead-cap-test").max_leads == 2, "the plan itself is untouched"
+
+
+def test_limits_detail_and_message(tenant):
+    from apps.core.quotas import lead_allowance_detail, lead_limit_message
+
+    _fill(2)
+    d = lead_allowance_detail()
+    assert d["total"] == {"limit": 2, "used": 2, "remaining": 0}
+    assert d["today"] == {"limit": 100, "used": 2, "remaining": 98}
+    assert d["blocked_by"] == "total" and d["can_add"] == 0 and d["overridden"] is False
+    msg = lead_limit_message(5, d)
+    assert "5 row(s) not imported" in msg and "2 of 2 total leads used" in msg
+    assert "raise the total limit" in msg
+
+    tenant.max_leads_override = 1000
+    tenant.save(update_fields=["max_leads_override"])
+    d = lead_allowance_detail()
+    assert d["total"]["remaining"] == 998 and d["overridden"] is True and d["can_add"] == 98
+    assert "raise the daily limit" in lead_limit_message(1, d)
+
+
+def test_limits_endpoint_and_import_errors_are_visible(tenant):
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    from apps.authentication.models import Agent
+    from apps.leads.models import LeadImportJob
+    from apps.leads.serializers import LeadImportJobSerializer
+    from apps.leads.views import LeadLimitsView
+
+    admin = Agent.objects.create_tenant_admin(email="lim@example.com", name="Lim", password="Pw@12345678")
+    req = APIRequestFactory().get("/x/")
+    force_authenticate(req, user=admin)
+    data = LeadLimitsView.as_view()(req).data
+    assert data["total"]["limit"] == 2 and "today" in data
+
+    job = LeadImportJob(original_filename="a.csv", imported_by=admin,
+                        row_errors=[{"row": 3, "data": "x", "error": "Invalid phone number: 12"}])
+    assert LeadImportJobSerializer(job).data["row_errors"][0]["error"].startswith("Invalid phone")

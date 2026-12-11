@@ -139,6 +139,22 @@ def enforce_agent_quota(count: int = 1):
         raise exc
 
 
+def lead_limit(plan=None) -> int | None:
+    """
+    How many ACTIVE leads this tenant may hold. None = no cap.
+
+    The tenant's own override (super admin → Tenant → "Total lead cap
+    (override)") wins over the plan, so one customer can be given more room
+    without raising the cap for everyone on the same plan.
+    """
+    tenant = current_tenant()
+    if tenant is not None and tenant.max_leads_override is not None:
+        return tenant.max_leads_override or None
+    if plan is None:
+        plan = current_plan()
+    return getattr(plan, "max_leads", None) or None
+
+
 def _lead_counts() -> tuple[int, int]:
     """(total non-deleted leads, leads created today) — cached for COUNT_TTL."""
     schema = connection.schema_name
@@ -178,9 +194,10 @@ def lead_quota_error(count: int = 1) -> PlanLimitExceededException | None:
 
     total, today = _lead_counts()
 
-    if plan.max_leads and total + count > plan.max_leads:
+    cap = lead_limit(plan)
+    if cap and total + count > cap:
         return PlanLimitExceededException(
-            limit_type="total leads", current=total, max_allowed=plan.max_leads
+            limit_type="total leads", current=total, max_allowed=cap
         )
     if plan.max_leads_per_day and today + count > plan.max_leads_per_day:
         return PlanLimitExceededException(
@@ -222,8 +239,9 @@ def remaining_lead_allowance() -> int | None:
 
     total, today = _lead_counts()
     limits = []
-    if plan.max_leads:
-        limits.append(plan.max_leads - total)
+    cap = lead_limit(plan)
+    if cap:
+        limits.append(cap - total)
     if plan.max_leads_per_day:
         limits.append(plan.max_leads_per_day - today)
     if not limits:

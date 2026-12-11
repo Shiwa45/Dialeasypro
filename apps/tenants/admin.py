@@ -421,6 +421,7 @@ class TenantAdmin(ModelAdmin):
                 "fields": (
                     "plan",
                     "max_agents_override",
+                    "max_leads_override",
                     "subscription_status",
                     "trial_ends_at",
                     "is_active",

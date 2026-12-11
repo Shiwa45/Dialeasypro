@@ -68,7 +68,7 @@ from apps.authentication.tokens import (
 )
 from apps.core.constants import AgentRole, FeatureKey
 from apps.core.exceptions import InvalidCredentialsException, PlanLimitExceededException
-from apps.core.quotas import agent_limit, enforce_agent_quota
+from apps.core.quotas import agent_limit, enforce_agent_quota, lead_limit
 from apps.core.pagination import StandardResultsSetPagination
 from apps.superadmin.models import AuditLog
 from apps.core.constants import AuditAction
@@ -852,7 +852,7 @@ class TenantFeaturesAPIView(APIView):
                     # tenant with an override would otherwise be shown a seat
                     # count the API refuses to let them reach.
                     "max_agents": agent_limit() or plan.max_agents,
-                    "max_leads": plan.max_leads,
+                    "max_leads": lead_limit(plan) or plan.max_leads,
                     "max_leads_per_day": plan.max_leads_per_day,
                     "max_whatsapp_bulk_per_day": plan.max_whatsapp_bulk_per_day,
                     "max_email_bulk_per_day": plan.max_email_bulk_per_day,

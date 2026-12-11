@@ -165,6 +165,16 @@ class Tenant(TenantMixin, TimeStampedModel):
             "0 blocks any new agent."
         ),
     )
+    max_leads_override = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Total lead cap (override)",
+        help_text=(
+            "Cap on ACTIVE (not deleted) leads for this tenant only. Leave blank "
+            "to use the plan's limit. Set it to give one customer more (or less) "
+            "room without changing the plan for everyone on it."
+        ),
+    )
     trial_ends_at = models.DateTimeField(null=True, blank=True)
 
     # ---- Platform Status -----------------------------------

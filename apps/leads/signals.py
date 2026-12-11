@@ -121,7 +121,7 @@ def _check_lead_plan_limit(lead: Lead):
     """
     try:
         from apps.core.consumers import broadcast_to_monitors
-        from apps.core.quotas import current_plan
+        from apps.core.quotas import current_plan, lead_limit
         from django.db import connection
 
         # This tenant's plan — Subscription is in the shared schema, and the
@@ -130,8 +130,10 @@ def _check_lead_plan_limit(lead: Lead):
         if not plan:
             return
 
+        limit = lead_limit(plan)
+        if not limit:
+            return
         current_count = Lead.objects.filter(is_deleted=False).count()
-        limit = plan.max_leads
 
         if current_count >= limit:
             logger.warning(

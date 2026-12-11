@@ -21,7 +21,7 @@ from rest_framework.views import APIView
 
 from apps.authentication.permissions import IsTenantAdmin
 from apps.core.constants import FeatureKey, SubscriptionStatus
-from apps.core.quotas import active_agent_count, agent_limit
+from apps.core.quotas import active_agent_count, agent_limit, lead_limit
 from apps.plans.models import Invoice, Subscription
 from apps.plans.serializers import InvoiceSerializer
 
@@ -133,7 +133,7 @@ class TenantBillingAPIView(APIView):
 
         limits = {
             "agents": agent_limit(),
-            "leads": getattr(plan, "max_leads", None) or None,
+            "leads": lead_limit(plan),
             "leads_per_day": getattr(plan, "max_leads_per_day", None) or None,
             "custom_fields": getattr(plan, "custom_fields_limit", None) or None,
             "storage_gb": getattr(plan, "storage_gb", None) or None,

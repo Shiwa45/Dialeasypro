@@ -93,6 +93,8 @@ urlpatterns = [
     path("<int:lead_id>/activities/", LeadActivityListView.as_view(), name="api_lead_activities"),
 
     # ---- Import --------------------------------------------
+    # Lead caps and what is left (Settings → Lead Limits, import screen).
+    path("limits/", LeadLimitsView.as_view(), name="api_lead_limits"),
     path("import/preview/", LeadImportPreviewView.as_view(), name="api_lead_import_preview"),
     path("import/", LeadImportView.as_view(), name="api_lead_import"),
     path("import/<uuid:pk>/", LeadImportJobDetailView.as_view(), name="api_lead_import_status"),

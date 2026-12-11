@@ -98,3 +98,11 @@ def test_limits_endpoint_and_import_errors_are_visible(tenant):
     job = LeadImportJob(original_filename="a.csv", imported_by=admin,
                         row_errors=[{"row": 3, "data": "x", "error": "Invalid phone number: 12"}])
     assert LeadImportJobSerializer(job).data["row_errors"][0]["error"].startswith("Invalid phone")
+
+
+def test_limits_url_is_routed(tenant):
+    from django.urls import resolve, reverse
+
+    url = reverse("api_leads:api_lead_limits", urlconf="config.urls")
+    assert url.endswith("/leads/limits/")
+    assert resolve(url, urlconf="config.urls").func.view_class.__name__ == "LeadLimitsView"

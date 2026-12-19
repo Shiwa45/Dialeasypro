@@ -169,3 +169,21 @@ def test_a_form_never_overwrites_what_the_team_entered():
     assert lead.name == "Mr. Ravi (VIP)" and lead.email == "old@x.com"
     assert lead.city == "Mumbai" and lead.source == LeadSource.MANUAL
     assert LeadNote.objects.filter(lead=lead).exists()
+
+
+def test_add_as_lead_into_a_campaign(client, number, admin, agent):
+    from apps.leads.models import Campaign
+
+    camp = Campaign.objects.create(name="Diwali Offer", auto_assign=True)
+    camp.members.add(agent)
+    post_webhook(client, payloads.text_message())
+    conv = WhatsAppConversation.objects.get()
+
+    bad = _call(WhatsAppInboxAddLeadView, admin, "post", {"campaign": 999999}, conversation_id=conv.pk)
+    assert bad.status_code == 400 and bad.data["error"] == "campaign_not_found" and not Lead.objects.exists()
+
+    resp = _call(WhatsAppInboxAddLeadView, admin, "post", {"campaign": camp.pk}, conversation_id=conv.pk)
+    assert resp.status_code == 201, resp.data
+    lead = Lead.objects.get()
+    assert lead.campaign == camp
+    assert lead.assigned_to == agent  # the campaign shares its new leads among its members

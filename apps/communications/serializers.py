@@ -336,6 +336,9 @@ class WhatsAppMessageSerializer(serializers.ModelSerializer):
     sent_by_name = serializers.CharField(source="sent_by.name", read_only=True)
     account_label = serializers.CharField(source="account.sender_label", read_only=True, default=None)
     template_name = serializers.CharField(source="template.name", read_only=True, default=None)
+    # A received photo / video / voice note / document: whether its file is
+    # saved (the "WhatsApp media" add-on), its type and size. Null for text.
+    media = serializers.SerializerMethodField()
 
     class Meta:
         model = WhatsAppMessage
@@ -344,8 +347,14 @@ class WhatsAppMessageSerializer(serializers.ModelSerializer):
             "direction", "message_type", "content", "template", "template_name",
             "status", "sent_at", "delivered_at", "read_at", "seen_at",
             "error_message", "created_at", "account", "account_label", "media_url",
+            "media",
         ]
         read_only_fields = ["id", "direction", "status", "sent_at", "created_at"]
+
+    def get_media(self, obj):
+        from apps.communications import wa_media
+
+        return wa_media.describe(obj)
 
 
 class SendWhatsAppSerializer(serializers.Serializer):

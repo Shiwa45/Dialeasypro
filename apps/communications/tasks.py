@@ -1136,3 +1136,30 @@ def sync_whatsapp_templates(self, schema_name: str = None):
     for err in result.get("errors") or []:
         logger.warning("[WA templates] %s: %s", schema_name, err)
     return result
+
+
+@shared_task(
+    base=TenantAwareTask,
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+    queue="integrations",
+)
+def save_whatsapp_media(self, schema_name: str, message_id: str):
+    """
+    Download one received WhatsApp photo / video / voice note / document into
+    the tenant's private storage (the "WhatsApp media" add-on). Network
+    failures are retried; Meta refusing (expired id) is final.
+    """
+    import requests
+
+    from apps.communications import wa_media
+    from apps.communications.models import WhatsAppMessage
+
+    msg = WhatsAppMessage.objects.filter(pk=message_id).select_related("account").first()
+    if msg is None:
+        return "missing"
+    try:
+        return wa_media.save_media(msg)
+    except requests.RequestException as exc:
+        raise self.retry(exc=exc)

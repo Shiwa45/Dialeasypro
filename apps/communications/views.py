@@ -1670,7 +1670,11 @@ class WhatsAppInboxAddLeadView(APIView):
                                 status=status.HTTP_400_BAD_REQUEST)
         campaign = None
         if (camp := request.data.get("campaign")) not in (None, ""):
-            campaign = Campaign.objects.filter(pk=camp, is_active=True).first()
+            campaign = Campaign.objects.filter(pk=camp, is_active=True).first() if str(camp).isdigit() else None
+            if campaign is None:
+                return Response({"error": "campaign_not_found",
+                                 "message": "That campaign doesn't exist or is archived. Pick another one."},
+                                status=status.HTTP_400_BAD_REQUEST)
 
         try:
             lead, created = inbox.add_lead_from_contact(
@@ -1770,3 +1774,108 @@ class WhatsAppAccountCoexSyncView(APIView):
         sync = es.start_sync(account)
         account.refresh_from_db()
         return Response({"sync": sync, "state": es.sync_state(account)})
+
+
+# ============================================================
+# Received WhatsApp media (the "WhatsApp media" add-on; see wa_media.py)
+# ============================================================
+
+def _visible_message_or_none(request, message_id):
+    """The message, if this person may see its chat (lead's or not-in-CRM)."""
+    from apps.communications import inbox
+
+    msg = WhatsAppMessage.objects.filter(pk=message_id).select_related("account", "conversation").first()
+    if msg is None:
+        return None
+    if msg.lead_id:
+        return msg if _inbox_lead(request, msg.lead_id) is not None else None
+    if msg.conversation_id and inbox.contact_conversation(request.user, msg.conversation_id) is not None:
+        return msg
+    return None
+
+
+class WhatsAppMessageMediaView(APIView):
+    """
+    GET    /api/v1/comms/whatsapp/messages/{id}/media/  → the saved file (inline)
+    POST   /api/v1/comms/whatsapp/messages/{id}/media/  → save it now (older
+           messages, or one that failed); Meta keeps media ~30 days
+    DELETE /api/v1/comms/whatsapp/messages/{id}/media/  → delete the file to free
+           space (admins)
+
+    Files are private: only someone who can open the chat gets them.
+    """
+
+    permission_classes = [IsAuthenticatedAgent]
+
+    def get_permissions(self):
+        if self.request.method == "DELETE":
+            return [IsAuthenticatedAgent(), IsTenantAdmin()]
+        return super().get_permissions()
+
+    def get(self, request, message_id):
+        import mimetypes
+        import os
+
+        from django.http import FileResponse, Http404
+
+        from apps.communications import wa_media
+
+        msg = _visible_message_or_none(request, message_id)
+        if msg is None or msg.media_status != WhatsAppMessage.MEDIA_SAVED or not msg.media_file:
+            raise Http404("No saved media for this message.")
+        meta = wa_media.media_meta(msg)
+        mime = meta.get("mime_type") or mimetypes.guess_type(msg.media_file.name)[0] or "application/octet-stream"
+        try:
+            handle = msg.media_file.open("rb")
+        except Exception:  # noqa: BLE001 — a file missing from storage
+            raise Http404("The saved file is missing.")
+        name = meta.get("filename") or f"whatsapp-{msg.message_type}{os.path.splitext(msg.media_file.name)[1]}"
+        resp = FileResponse(handle, content_type=mime.split(";")[0].strip(),
+                            as_attachment=request.query_params.get("download") == "1", filename=name)
+        resp["Cache-Control"] = "private, max-age=3600"
+        return resp
+
+    def post(self, request, message_id):
+        import requests as http
+
+        from apps.communications import wa_media
+
+        msg = _visible_message_or_none(request, message_id)
+        if msg is None:
+            return Response({"error": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        if not wa_media.has_media(msg):
+            return Response({"error": "no_media", "message": "This message has no media to save."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not wa_media.enabled():
+            return Response({"error": "media_not_enabled",
+                             "message": "Saving WhatsApp media is an add-on. Ask DialSathi to add WhatsApp media storage."},
+                            status=status.HTTP_402_PAYMENT_REQUIRED)
+        if msg.media_status in (WhatsAppMessage.MEDIA_NOT_ENABLED, WhatsAppMessage.MEDIA_STORAGE_FULL,
+                                WhatsAppMessage.MEDIA_FAILED, WhatsAppMessage.MEDIA_DELETED):
+            msg.media_status = ""
+        try:
+            wa_media.save_media(msg)
+        except http.RequestException:
+            pass  # the status already says it could not reach Meta
+        msg.refresh_from_db()
+        return Response({"media": wa_media.describe(msg), "storage": wa_media.state()})
+
+    def delete(self, request, message_id):
+        from apps.communications import wa_media
+
+        msg = _visible_message_or_none(request, message_id)
+        if msg is None or not msg.media_file:
+            return Response({"error": "not_found"}, status=status.HTTP_404_NOT_FOUND)
+        freed = wa_media.delete_media(msg)
+        return Response({"freed_bytes": freed, "storage": wa_media.state()})
+
+
+class WhatsAppMediaStorageView(APIView):
+    """GET /api/v1/comms/whatsapp/media/storage/ → is the add-on on, and how full."""
+
+    permission_classes = [IsAuthenticatedAgent]
+
+    def get(self, request):
+        from apps.communications import wa_media
+
+        return Response(wa_media.state())

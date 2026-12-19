@@ -558,6 +558,26 @@ class WhatsAppConversation(TimeStampedModel):
         return {k: v for k, v in fields.items() if v}
 
 
+def wa_media_upload_path(instance, filename: str) -> str:
+    """whatsapp_media/<schema>/<yyyy>/<mm>/<random>.<ext> — never guessable."""
+    import os
+    import uuid
+
+    from django.db import connection
+    from django.utils import timezone
+
+    now = timezone.now()
+    ext = os.path.splitext(filename)[1][:10].lower()
+    return f"whatsapp_media/{connection.schema_name}/{now.year}/{now.month:02d}/{uuid.uuid4().hex}{ext}"
+
+
+def wa_media_storage():
+    """Private storage (S3 private bucket, or the server's disk)."""
+    from apps.core.storage import PrivateMediaStorage
+
+    return PrivateMediaStorage()
+
+
 class WhatsAppMessage(TimeStampedModel):
     """
     A single WhatsApp message sent to or received from a lead.
@@ -642,6 +662,30 @@ class WhatsAppMessage(TimeStampedModel):
 
     # Media attachment
     media_url = models.URLField(blank=True, default="")
+
+    # ---- Received media, saved by the "WhatsApp media" add-on ----
+    # Meta only hands out a media id that expires after ~30 days; with the
+    # add-on the file is downloaded and kept here (private storage, served
+    # through an authenticated endpoint). See communications/wa_media.py.
+    MEDIA_SAVED = "saved"
+    MEDIA_NOT_ENABLED = "not_enabled"
+    MEDIA_STORAGE_FULL = "storage_full"
+    MEDIA_FAILED = "failed"
+    MEDIA_DELETED = "deleted"
+    MEDIA_STATUS_CHOICES = [
+        ("", "No media / not tried"),
+        (MEDIA_SAVED, "Saved"),
+        (MEDIA_NOT_ENABLED, "Add-on not bought"),
+        (MEDIA_STORAGE_FULL, "Storage full"),
+        (MEDIA_FAILED, "Could not download"),
+        (MEDIA_DELETED, "Deleted to free space"),
+    ]
+    media_file = models.FileField(
+        upload_to=wa_media_upload_path, storage=wa_media_storage, blank=True, max_length=300,
+    )
+    media_size = models.PositiveBigIntegerField(default=0, help_text="Bytes kept for this message's media.")
+    media_status = models.CharField(max_length=20, choices=MEDIA_STATUS_CHOICES, blank=True, default="",
+                                    db_index=True)
 
     # Campaign reference (for bulk messages)
     campaign = models.ForeignKey(

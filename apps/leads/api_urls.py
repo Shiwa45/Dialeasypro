@@ -9,6 +9,7 @@ from django.urls import path
 from apps.leads.campaigns import CampaignDetailView, CampaignListCreateView, LeadBulkCampaignView
 
 from apps.leads.views import (
+    LeadAssignView,
     LeadLimitsView,
     LeadExportView,
     AvailableQueuesView,
@@ -72,6 +73,7 @@ urlpatterns = [
     path("", LeadListCreateView.as_view(), name="api_lead_list"),
     path("<int:pk>/", LeadDetailView.as_view(), name="api_lead_detail"),
     path("<int:pk>/status/", LeadStatusUpdateView.as_view(), name="api_lead_status"),
+    path("<int:pk>/assign/", LeadAssignView.as_view(), name="api_lead_assign"),
 
     # ---- Bulk operations -----------------------------------
     path("bulk-assign/", LeadBulkAssignView.as_view(), name="api_lead_bulk_assign"),

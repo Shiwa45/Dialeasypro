@@ -175,6 +175,16 @@ class Tenant(TenantMixin, TimeStampedModel):
             "room without changing the plan for everyone on it."
         ),
     )
+    whatsapp_media_storage_gb = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="WhatsApp media storage (GB)",
+        help_text=(
+            "Add-on: photos, videos, voice notes and documents received on WhatsApp are "
+            "saved and can be opened in the inbox, up to this many GB. Blank or 0 = not bought "
+            "(the inbox shows what was sent, without the file)."
+        ),
+    )
     trial_ends_at = models.DateTimeField(null=True, blank=True)
 
     # ---- Platform Status -----------------------------------

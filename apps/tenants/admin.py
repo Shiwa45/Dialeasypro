@@ -66,6 +66,7 @@ class TenantAdmin(ModelAdmin):
         "total_agents",
         "total_leads",
         "total_calls_today",
+        "whatsapp_media_used",
     ]
 
     def get_readonly_fields(self, request, obj=None):
@@ -422,6 +423,8 @@ class TenantAdmin(ModelAdmin):
                     "plan",
                     "max_agents_override",
                     "max_leads_override",
+                    "whatsapp_media_storage_gb",
+                    "whatsapp_media_used",
                     "subscription_status",
                     "trial_ends_at",
                     "is_active",
@@ -547,6 +550,25 @@ class TenantAdmin(ModelAdmin):
                 limit,
             )
         return format_html('<span>{}</span>', limit)
+
+    @display(description="WhatsApp media used")
+    def whatsapp_media_used(self, obj):
+        """Saved WhatsApp media against the add-on's GB, read from the tenant's schema."""
+        if obj is None or not obj.pk or obj.schema_name == "public":
+            return "—"
+        try:
+            from django_tenants.utils import schema_context
+
+            from apps.communications import wa_media
+
+            with schema_context(obj.schema_name):
+                st = wa_media.state()
+        except Exception:  # noqa: BLE001 — a display helper must not break the page
+            return "—"
+        if not st["enabled"]:
+            return "Add-on not bought"
+        used_gb = st["used_bytes"] / wa_media.GIB
+        return f"{used_gb:.2f} GB of {st['limit_bytes'] // wa_media.GIB} GB"
 
     @display(description="Trial Days")
     def trial_days_left(self, obj):

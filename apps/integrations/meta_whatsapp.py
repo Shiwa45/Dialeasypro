@@ -735,6 +735,11 @@ def _record_message(message: InboundMessage, lead, conversation, account=None):
             "account": account,
         },
     )
+    if created:
+        # Photos, videos, voice notes, documents: saved by the media add-on.
+        from apps.communications import wa_media
+
+        wa_media.queue_media(wa_message)
     return wa_message, created
 
 

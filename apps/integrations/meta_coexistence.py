@@ -119,6 +119,10 @@ def store_copy(account, *, contact_wa_id: str, phone_number_id: str, display_pho
         metadata=metadata,
         account=account,
     )
+    if media:
+        from apps.communications import wa_media
+
+        wa_media.queue_media(row)
     if conversation is not None:
         update = {"message_count": F("message_count") + 1, "updated_at": timezone.now()}
         if not conversation.last_message_at or when > conversation.last_message_at:

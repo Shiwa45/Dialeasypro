@@ -18,6 +18,7 @@ from apps.communications.views import (
     WhatsAppInboxAddLeadView,
     CampaignAudiencePreviewView,
     WhatsAppEmbeddedSignupView, WhatsAppAccountCoexSyncView,
+    WhatsAppMessageMediaView, WhatsAppMediaStorageView,
 )
 
 urlpatterns = [
@@ -60,6 +61,10 @@ urlpatterns = [
     path("whatsapp/templates/<int:pk>/submit/", WhatsAppTemplateSubmitView.as_view(), name="api_wa_template_submit"),
     path("template-media/", TemplateMediaUploadView.as_view(), name="api_template_media"),
     path("whatsapp/messages/", WhatsAppMessageListView.as_view(), name="api_wa_messages"),
+    # Received photos / videos / voice notes / documents (WhatsApp media add-on).
+    path("whatsapp/messages/<uuid:message_id>/media/", WhatsAppMessageMediaView.as_view(),
+         name="api_wa_message_media"),
+    path("whatsapp/media/storage/", WhatsAppMediaStorageView.as_view(), name="api_wa_media_storage"),
     path("whatsapp/send/", SendWhatsAppView.as_view(), name="api_wa_send"),
     path("whatsapp/log-native/", LogNativeWhatsAppView.as_view(), name="api_wa_log_native"),
     path("sms/send/", SendSMSView.as_view(), name="api_sms_send"),

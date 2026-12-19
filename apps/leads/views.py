@@ -1980,3 +1980,100 @@ class LeadLimitsView(APIView):
         from apps.core.quotas import lead_allowance_detail
 
         return Response(lead_allowance_detail())
+
+
+#: Who can be given a lead: the CRM roles. Back-office (HR, accounts,
+#: recruiter) and read-only accounts never work leads.
+LEAD_OWNER_ROLES = {AgentRole.ADMIN, AgentRole.MANAGER, AgentRole.SENIOR_AGENT, AgentRole.AGENT}
+
+
+class LeadAssignView(APIView):
+    """
+    POST /api/v1/leads/{id}/assign/   {"assigned_to": <agent id> | null}
+
+    Give one lead to an agent, move it to another, or (null) take it back —
+    from the lead's own page. Managers and admins only, like bulk assignment.
+
+    Unlike bulk assign (a plain UPDATE), this goes through Lead.assign_to, so
+    the change is in the lead's activity, its open follow-ups move with it,
+    workflows on "lead assigned" run, the queue lock of the previous agent is
+    released, and the new agent is notified.
+    """
+
+    permission_classes = [IsManagerOrAdmin, IsNotReadOnly]
+
+    def post(self, request, pk):
+        from apps.authentication.models import Agent, NotificationKind
+
+        lead = leads_visible_to(request.user).filter(pk=pk, is_deleted=False).select_related("assigned_to").first()
+        if lead is None:
+            return Response({"error": "not_found", "message": "Lead not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        raw = request.data.get("assigned_to")
+        agent = None
+        if raw not in (None, "", "null"):
+            try:
+                agent = Agent.objects.filter(pk=int(raw), is_active=True).first()
+            except (TypeError, ValueError):
+                agent = None
+            if agent is None:
+                return Response(
+                    {"error": "agent_not_found", "message": "That agent doesn't exist or is inactive."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if agent.role not in LEAD_OWNER_ROLES:
+                return Response(
+                    {"error": "agent_cannot_own_leads",
+                     "message": f"{agent.name} is a {agent.get_role_display()} account and can't be given leads."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        previous = lead.assigned_to
+        if (agent.pk if agent else None) == lead.assigned_to_id:
+            return Response(self._payload(lead, previous, changed=False))
+
+        # Whoever held it in a call queue no longer owns it.
+        if lead.locked_by_id and lead.locked_by_id != (agent.pk if agent else None):
+            lead.release_lock()
+
+        if agent is not None:
+            lead.assign_to(agent, assigned_by=request.user)
+            try:
+                from apps.authentication.notifications import notify
+
+                notify(
+                    agent, NotificationKind.LEAD_ASSIGNED,
+                    f"New lead: {lead.name}",
+                    body=f"{getattr(request.user, 'name', 'Your manager')} assigned {lead.name} ({lead.phone}) to you.",
+                    lead_id=lead.pk, url=f"/leads/{lead.pk}",
+                )
+            except Exception as exc:  # noqa: BLE001 — the assignment stands either way
+                logger.warning("[Assign] notification failed for lead %s: %s", lead.pk, exc)
+        else:
+            from apps.leads.followup_rules import follow_lead_owner
+            from apps.leads.models import LeadActivity
+
+            lead.assigned_to = None
+            lead.assigned_at = None
+            lead.save(update_fields=["assigned_to", "assigned_at"])
+            follow_lead_owner([lead.pk])
+            LeadActivity.objects.create(
+                lead=lead, activity_type="assigned", performed_by=request.user,
+                description=f"Lead unassigned by {request.user.name}"
+                            + (f" (was {previous.name})" if previous else ""),
+                meta={"old_agent": str(previous) if previous else "", "new_agent": ""},
+            )
+
+        lead.refresh_from_db()
+        return Response(self._payload(lead, previous, changed=True))
+
+    @staticmethod
+    def _payload(lead, previous, *, changed: bool) -> dict:
+        return {
+            "id": lead.pk,
+            "assigned_to": lead.assigned_to_id,
+            "assigned_to_name": lead.assigned_to.name if lead.assigned_to_id else None,
+            "assigned_at": lead.assigned_at,
+            "previous_name": previous.name if previous else None,
+            "changed": changed,
+        }

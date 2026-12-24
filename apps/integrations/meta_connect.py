@@ -85,7 +85,9 @@ def redirect_uri() -> str:
 
 
 def webhook_url() -> str:
-    return f"https://{settings.BASE_DOMAIN}/api/v1/public/meta/leadgen/"
+    from apps.core.utils import public_api_base_url
+
+    return f"{public_api_base_url()}/api/v1/public/meta/leadgen/"
 
 
 # ============================================================
@@ -266,6 +268,11 @@ def connect_page(page, agent=None):
     _call("POST", f"{page.page_id}/subscribed_apps", params={
         "subscribed_fields": "leadgen", "access_token": page.token,
     })
+    # The Page now sends its leads to the platform app; make sure the app has
+    # somewhere to deliver them (else only the 5-minute poll brings them in).
+    from apps.integrations.meta_platform_webhooks import ensure_quietly
+
+    ensure_quietly()
     MetaPageRoute.objects.update_or_create(
         page_id=page.page_id, defaults={"tenant": tenant, "page_name": page.name[:200]},
     )
@@ -426,16 +433,18 @@ def pick_assignee(form):
     form row under a lock so two leads arriving together go to two people.
     """
     from apps.authentication.models import Agent
-    from apps.integrations.models import MetaLeadForm
 
     if form is None:
         return None
-    if form.assign_mode == MetaLeadForm.ASSIGN_AGENT:
+    # Any form model with assign_mode / assign_agent / assign_team / rr_cursor
+    # (a Facebook form, a Google Ads form).
+    model = type(form)
+    if form.assign_mode == "agent":
         agent = form.assign_agent
         return agent if agent is not None and agent.is_active else None
-    if form.assign_mode == MetaLeadForm.ASSIGN_TEAM and form.assign_team_id:
+    if form.assign_mode == "team" and form.assign_team_id:
         with transaction.atomic():
-            locked = MetaLeadForm.objects.select_for_update().get(pk=form.pk)
+            locked = model.objects.select_for_update().get(pk=form.pk)
             members = list(
                 Agent.objects.filter(
                     team_memberships__team_id=locked.assign_team_id, is_active=True,

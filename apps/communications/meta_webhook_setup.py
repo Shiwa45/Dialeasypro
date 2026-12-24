@@ -95,10 +95,31 @@ def connect_receiving(account, callback_url: str, *, app_secret: str = "") -> di
 
     if embedded_signup.is_platform_account(account):
         # Connected with "Connect WhatsApp": the platform app's one webhook
-        # already delivers this number's messages. Re-pointing that app's
-        # webhook here would take every other workspace's messages with it.
+        # delivers this number's messages. It is never re-pointed at this
+        # workspace (every other workspace's messages would go with it); the
+        # platform webhook itself is checked and repaired, and the number's
+        # WhatsApp Business Account re-subscribed to the app.
+        from apps.integrations.meta_platform_webhooks import ensure_all
+
+        hook = ensure_all(use_cache=False).get("whatsapp") or {}
+        if hook and hook.get("status") not in ("ok", "set"):
+            raise WebhookSetupError(
+                "DialSathi's WhatsApp webhook could not be switched on"
+                + (f" ({hook.get('error')})" if hook.get("error") else "")
+                + ". Please contact support."
+            )
+        creds = account.credentials or {}
+        waba = account.business_account_id or creds.get("business_account_id")
+        if creds.get("access_token") and waba:
+            _call("POST", f"https://graph.facebook.com/{_version(account)}/{waba}/subscribed_apps",
+                  headers={"Authorization": f"Bearer {creds['access_token']}"},
+                  what="subscribing the WhatsApp Business Account")
+        if not account.inbound_enabled:
+            account.inbound_enabled = True
+            account.save(update_fields=["inbound_enabled", "updated_at"])
         return {"app_id": embedded_signup.app_id(), "callback_url": embedded_signup.webhook_url(),
-                "fields": FIELDS, "other_numbers": 0, "already_connected": True}
+                "fields": FIELDS, "other_numbers": 0, "already_connected": True,
+                "webhook": hook.get("status", "")}
     creds = dict(account.credentials or {})
     token = creds.get("access_token")
     waba = account.business_account_id or creds.get("business_account_id")

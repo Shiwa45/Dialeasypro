@@ -115,6 +115,21 @@ app.conf.beat_schedule = {
         "options": {"queue": "integrations"},
     },
 
+    # The platform Meta app's own WhatsApp + Lead Ads webhooks (self-repair).
+    "ensure-meta-platform-webhooks": {
+        "task": "apps.integrations.tasks.ensure_meta_platform_webhooks",
+        "schedule": crontab(minute=41),
+        "options": {"queue": "integrations"},
+    },
+
+    # ---- Google Ads lead forms ("Connect with Google") -------
+    # Google has no shared webhook, so connected accounts are polled.
+    "poll-google-ads-leads": {
+        "task": "apps.integrations.tasks.poll_google_ads_leads",
+        "schedule": crontab(minute="2-59/5"),
+        "options": {"queue": "integrations"},
+    },
+
     # ---- Workflows ------------------------------------------
     # Resume runs whose wait is over (and any whose first hand-off was lost).
     "workflows-tick": {

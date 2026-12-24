@@ -456,3 +456,28 @@ def calculate_gst(base_amount: Decimal, customer_state: str) -> dict:
             "total_amount": base + total_gst,
             "is_interstate": False,
         }
+
+
+def public_api_base_url() -> str:
+    """
+    The address Meta and Google call back on (webhooks, sign-in returns), e.g.
+    https://api.easyian.shop — the Django server's public (no-tenant) host.
+
+    PUBLIC_API_URL wins. Otherwise it is taken from META_OAUTH_REDIRECT_URI,
+    which already names that host on a working server; BASE_DOMAIN is the
+    last resort (it is the web app's domain on some set-ups, which is NOT the
+    API, and a webhook pointed there never arrives).
+    """
+    from urllib.parse import urlsplit
+
+    from django.conf import settings
+
+    explicit = (getattr(settings, "PUBLIC_API_URL", "") or "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    redirect = (getattr(settings, "META_OAUTH_REDIRECT_URI", "") or "").strip()
+    if redirect:
+        parts = urlsplit(redirect)
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}"
+    return f"https://{settings.BASE_DOMAIN}"

@@ -585,6 +585,20 @@ META_WHATSAPP_ADS_ENRICHMENT = config(
 
 # Google Ads (for Lead Form webhook signature validation)
 GOOGLE_ADS_DEVELOPER_TOKEN = config("GOOGLE_ADS_DEVELOPER_TOKEN", default="")
+
+# Google Ads lead forms through "Connect with Google" (integrations/google_ads_connect.py).
+# One OAuth client of Easyian's Google Cloud project, with the Google Ads API
+# enabled; the project's API access level (Explorer/Basic) is what Google
+# checks, so no developer token is needed. Blank client id hides the button.
+# The Django server's public address for webhooks and sign-in returns, e.g.
+# https://api.easyian.shop. Blank: taken from META_OAUTH_REDIRECT_URI, else
+# https://<BASE_DOMAIN> (see apps.core.utils.public_api_base_url).
+PUBLIC_API_URL = config("PUBLIC_API_URL", default="")
+GOOGLE_ADS_CLIENT_ID = config("GOOGLE_ADS_CLIENT_ID", default="")
+GOOGLE_ADS_CLIENT_SECRET = config("GOOGLE_ADS_CLIENT_SECRET", default="")
+# Default: https://<BASE_DOMAIN>/api/v1/public/google/oauth/callback/
+GOOGLE_ADS_OAUTH_REDIRECT_URI = config("GOOGLE_ADS_OAUTH_REDIRECT_URI", default="")
+GOOGLE_ADS_API_VERSION = config("GOOGLE_ADS_API_VERSION", default="v25")
 SERVER_EMAIL = DEFAULT_FROM_EMAIL
 
 # ============================================================

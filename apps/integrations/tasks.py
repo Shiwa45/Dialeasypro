@@ -193,3 +193,55 @@ def poll_meta_leads(self, schema_name: str = None):
         if totals.get("created"):
             logger.info("[MetaConnect] poll %s imported %s lead(s)", schema_name, totals["created"])
         return totals
+
+
+# ============================================================
+# Google Ads lead forms via "Connect with Google"
+# ============================================================
+
+@shared_task(bind=True, queue="integrations")
+def poll_google_ads_leads(self, schema_name: str = None):
+    """
+    Beat, every 5 minutes: import new Google Ads lead form submissions for
+    every tenant with a connected Google Ads account. Leads already in the
+    CRM (an earlier poll, or the webhook) are skipped or merged by phone.
+    """
+    if not schema_name:
+        from apps.core.utils import get_all_tenant_schemas
+
+        for schema in get_all_tenant_schemas():
+            poll_google_ads_leads.apply_async(args=[schema], queue="integrations")
+        return None
+
+    from django_tenants.utils import schema_context
+
+    with schema_context(schema_name):
+        from apps.integrations.google_ads_connect import is_configured, poll_tenant
+        from apps.integrations.models import GoogleAdsAccount
+
+        if not is_configured() or not GoogleAdsAccount.objects.filter(connected=True).exists():
+            return None
+        try:
+            totals = poll_tenant()
+        except Exception as exc:  # noqa: BLE001 — one tenant must not stop the rest
+            logger.warning("[GoogleAds] poll failed in %s: %s", schema_name, exc, exc_info=True)
+            return None
+        if totals.get("created"):
+            logger.info("[GoogleAds] poll %s imported %s lead(s)", schema_name, totals["created"])
+        return totals
+
+
+@shared_task(bind=True, queue="integrations")
+def ensure_meta_platform_webhooks(self):
+    """
+    Beat, hourly: the platform Meta app's WhatsApp and Lead Ads webhooks point
+    at the CRM with every field it handles (see meta_platform_webhooks.py).
+    Without them a "Connect WhatsApp" number receives nothing.
+    """
+    from apps.integrations.meta_platform_webhooks import ensure_all
+
+    result = ensure_all(use_cache=False)
+    bad = {k: v for k, v in result.items() if v.get("status") not in ("ok", "set")}
+    if bad:
+        logger.warning("[Meta webhooks] not all set: %s", bad)
+    return {k: v.get("status") for k, v in result.items()}

@@ -335,3 +335,120 @@ class MetaLeadForm(TimeStampedModel):
 
     def __str__(self):
         return self.name or self.form_id
+
+
+# ============================================================
+# Google Ads lead forms through "Connect with Google"
+# ============================================================
+
+class GoogleAdsConnection(TimeStampedModel):
+    """
+    The Google sign-in that granted the CRM access to Google Ads, newest wins.
+
+    Keeps the refresh token (the access token is short-lived and only cached).
+    """
+
+    google_email = models.CharField(max_length=254, blank=True, default="")
+    google_name = models.CharField(max_length=200, blank=True, default="")
+    secrets = EncryptedJSONField(default=dict, blank=True)  # {"refresh_token": "..."}
+    granted_scopes = models.JSONField(default=list, blank=True)
+    connected_by = models.ForeignKey(
+        "authentication.Agent", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @classmethod
+    def latest(cls):
+        return cls.objects.order_by("-created_at", "-id").first()
+
+    @property
+    def refresh_token(self) -> str:
+        return (self.secrets or {}).get("refresh_token", "")
+
+
+class GoogleAdsAccount(TimeStampedModel):
+    """A Google Ads account (customer) the signed-in person can reach."""
+
+    customer_id = models.CharField(max_length=20, unique=True)  # digits only
+    # The sign-in whose token reaches this account (the latest one that listed it).
+    connection = models.ForeignKey(
+        GoogleAdsConnection, on_delete=models.SET_NULL, null=True, blank=True, related_name="accounts",
+    )
+    name = models.CharField(max_length=200, blank=True, default="")
+    # The manager account the access comes through, sent as login-customer-id.
+    login_customer_id = models.CharField(max_length=20, blank=True, default="")
+    currency_code = models.CharField(max_length=8, blank=True, default="")
+    time_zone = models.CharField(max_length=60, blank=True, default="")
+
+    connected = models.BooleanField(default=False, db_index=True)
+    connected_at = models.DateTimeField(null=True, blank=True)
+    connected_by = models.ForeignKey(
+        "authentication.Agent", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    auto_add_new_forms = models.BooleanField(
+        default=True,
+        help_text="A lead form added later in this account starts sending leads without a visit here.",
+    )
+
+    leads_received = models.PositiveIntegerField(default=0)
+    last_lead_at = models.DateTimeField(null=True, blank=True)
+    last_polled_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name or self.customer_id} ({'connected' if self.connected else 'available'})"
+
+    @property
+    def display_id(self) -> str:
+        c = self.customer_id
+        return f"{c[:3]}-{c[3:6]}-{c[6:]}" if len(c) == 10 else c
+
+
+class GoogleAdsLeadForm(TimeStampedModel):
+    """One lead form asset in a connected Google Ads account, and where its leads go."""
+
+    ASSIGN_DEFAULT = "default"
+    ASSIGN_AGENT = "agent"
+    ASSIGN_TEAM = "team"
+    ASSIGN_CHOICES = [
+        (ASSIGN_DEFAULT, "Your usual rules"),
+        (ASSIGN_AGENT, "One agent"),
+        (ASSIGN_TEAM, "A team, in turn"),
+    ]
+
+    account = models.ForeignKey(GoogleAdsAccount, on_delete=models.CASCADE, related_name="forms")
+    asset_id = models.CharField(max_length=30, unique=True)
+    name = models.CharField(max_length=300, blank=True, default="")
+    headline = models.CharField(max_length=300, blank=True, default="")
+    enabled = models.BooleanField(default=True, help_text="Take leads from this form.")
+
+    assign_mode = models.CharField(max_length=10, choices=ASSIGN_CHOICES, default=ASSIGN_DEFAULT)
+    assign_agent = models.ForeignKey(
+        "authentication.Agent", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    assign_team = models.ForeignKey(
+        "authentication.Team", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    rr_cursor = models.IntegerField(default=-1)
+    campaign = models.ForeignKey(
+        "leads.Campaign", on_delete=models.SET_NULL, null=True, blank=True, related_name="google_forms",
+    )
+    # This form's own answers → CRM fields; falls back to the Google Ads
+    # integration's mapping, then the automatic one (field_mapping.py).
+    field_mapping = models.JSONField(default=dict, blank=True)
+    # [{key, label}] as Google lists the form's fields.
+    questions = models.JSONField(default=list, blank=True)
+
+    leads_received = models.PositiveIntegerField(default=0)
+    last_lead_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["account__name", "name"]
+
+    def __str__(self):
+        return self.name or self.asset_id

@@ -6,6 +6,10 @@ from apps.integrations.views import (
     IntegrationConfigListView, IntegrationConfigDetailView,
     WebhookLogListView, MetaFormFieldsView, MetaSyncLeadsView,
 )
+from apps.integrations.google_ads_connect_views import (
+    GoogleConnectAccountActionView, GoogleConnectAccountView, GoogleConnectFetchView, GoogleConnectFormView,
+    GoogleConnectSignOutView, GoogleConnectStartView, GoogleConnectStatusView,
+)
 from apps.integrations.meta_connect_views import (
     MetaConnectCopyMappingView, MetaConnectFetchView, MetaConnectFormFieldsView, MetaConnectFormView, MetaConnectPageActionView,
     MetaConnectPageView, MetaConnectStartView, MetaConnectStatusView,
@@ -31,6 +35,16 @@ urlpatterns = [
     path("meta/forms/", MetaFormFieldsView.as_view(), name="api_meta_forms"),
     path("meta/sync/", MetaSyncLeadsView.as_view(), name="api_meta_sync"),
     path("meta/", MetaLeadAdsWebhookView.as_view(), name="api_meta_webhook"),
+    # "Connect with Google" (Google Ads lead forms through the platform's OAuth client)
+    path("google/connect/", GoogleConnectStatusView.as_view(), name="api_google_connect"),
+    path("google/connect/start/", GoogleConnectStartView.as_view(), name="api_google_connect_start"),
+    path("google/connect/fetch/", GoogleConnectFetchView.as_view(), name="api_google_connect_fetch"),
+    path("google/connect/sign-out/", GoogleConnectSignOutView.as_view(), name="api_google_connect_sign_out"),
+    path("google/connect/accounts/<str:customer_id>/", GoogleConnectAccountView.as_view(),
+         name="api_google_connect_account"),
+    path("google/connect/accounts/<str:customer_id>/<str:action>/", GoogleConnectAccountActionView.as_view(),
+         name="api_google_connect_account_action"),
+    path("google/connect/forms/<str:asset_id>/", GoogleConnectFormView.as_view(), name="api_google_connect_form"),
     path("google/", GoogleAdsWebhookView.as_view(), name="api_google_webhook"),
     path("webhook/<str:token>/", GenericWebhookView.as_view(), name="api_generic_webhook"),
 

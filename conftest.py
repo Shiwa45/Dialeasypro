@@ -77,3 +77,32 @@ def client(client):
     """
     client.defaults["HTTP_HOST"] = TEST_DOMAIN
     return client
+
+
+@pytest.fixture(autouse=True)
+def _no_meta_platform_webhook_calls(monkeypatch):
+    """
+    The platform app's webhook check (integrations/meta_platform_webhooks.py)
+    runs inside "Connect WhatsApp" and Page connects. Tests must never reach
+    Meta: by default Meta has none yet and accepts the new one. Tests of the
+    check itself patch _get / _post again.
+    """
+    from django.core.cache import cache
+
+    from apps.integrations import meta_platform_webhooks as mpw
+
+    class _Ok:
+        status_code = 200
+        content = b"{}"
+
+        def __init__(self, data):
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    # Meta answers "no subscription yet", then accepts the new one.
+    monkeypatch.setattr(mpw, "_get", lambda url, params: _Ok({"data": []}))
+    monkeypatch.setattr(mpw, "_post", lambda url, params: _Ok({"success": True}))
+    cache.delete(mpw.CACHE_KEY)
+    yield

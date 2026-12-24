@@ -191,9 +191,17 @@ def test_old_receive_setup_never_touches_the_shared_app():
                           credentials={"access_token": "t", "phone_number_id": "9", "business_account_id": "8",
                                        "connected_via": "embedded_signup"})
     acct.save()
-    with override_settings(**PLATFORM), patch("apps.communications.meta_webhook_setup.requests.request") as req:
+    with override_settings(**PLATFORM), \
+            patch("apps.communications.meta_webhook_setup.requests.request") as req, \
+            patch("apps.integrations.meta_platform_webhooks.ensure_all", return_value={"whatsapp": {"status": "ok"}}):
+        req.return_value.status_code = 200
+        req.return_value.json.return_value = {"success": True}
         result = connect_receiving(acct, "https://t.example/api/v1/integrations/meta/whatsapp/")
-    assert result["already_connected"] and not req.called
+    assert result["already_connected"]
+    # Only the number's own WhatsApp Business Account is (re)subscribed; the
+    # shared app's webhook is never pointed at this workspace.
+    urls = [c.args[1] for c in req.call_args_list]
+    assert urls and all(u.endswith("/8/subscribed_apps") for u in urls)
 
 
 # ---- Webhooks: routing, phone echoes, history ------------------------------

@@ -74,7 +74,9 @@ def graph_version() -> str:
 
 
 def webhook_url() -> str:
-    return f"https://{settings.BASE_DOMAIN}/api/v1/public/meta/whatsapp/"
+    from apps.core.utils import public_api_base_url
+
+    return f"{public_api_base_url()}/api/v1/public/meta/whatsapp/"
 
 
 def is_platform_account(account) -> bool:
@@ -359,6 +361,21 @@ def finish(*, code: str, waba_id: str, phone_number_id: str = "", coexistence: b
     _route(number, waba_id, coex)
 
     steps, warnings = [], []
+    # The platform app must have its WhatsApp webhook, or Meta has nowhere to
+    # deliver this number's messages: sending works and the inbox stays empty.
+    from apps.integrations.meta_platform_webhooks import ensure_quietly
+
+    hook = ensure_quietly().get("whatsapp") or {}
+    if hook.get("status") in ("ok", "set"):
+        steps.append("webhook")
+    elif hook.get("status") == "elsewhere":
+        warnings.append(
+            "Receiving is not switched on: the app's WhatsApp webhook points at "
+            f"{hook.get('current')}. Ask support to move it to the CRM."
+        )
+    elif hook:
+        warnings.append(f"Receiving could not be switched on yet: {hook.get('error') or 'Meta refused'}. "
+                        "The CRM retries every hour.")
     try:
         _graph("POST", f"{waba_id}/subscribed_apps", token=token, what="receiving messages")
         steps.append("subscribed")

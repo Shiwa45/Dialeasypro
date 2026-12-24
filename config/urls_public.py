@@ -17,6 +17,7 @@ from django.urls import include, path
 from django.views.generic import RedirectView
 
 from apps.core.views import HealthCheckView
+from apps.integrations.google_ads_connect_views import GoogleOAuthCallbackView
 from apps.integrations.meta_connect_views import (
     MetaOAuthCallbackView, MetaPlatformLeadgenWebhookView, MetaPlatformWhatsAppWebhookView,
 )
@@ -39,6 +40,8 @@ urlpatterns = [
     # ---- Meta Lead Ads, "Continue with Facebook" ----------
     # One redirect URI and one webhook for every tenant (routed by Page id).
     path("api/v1/public/meta/oauth/callback/", MetaOAuthCallbackView.as_view(), name="meta_oauth_callback"),
+    # ---- Google Ads lead forms, "Connect with Google" ----
+    path("api/v1/public/google/oauth/callback/", GoogleOAuthCallbackView.as_view(), name="google_oauth_callback"),
     path("api/v1/public/meta/leadgen/", MetaPlatformLeadgenWebhookView.as_view(), name="meta_leadgen_webhook"),
     # "Connect WhatsApp" (Embedded Signup): one WhatsApp webhook for every
     # tenant's number, routed by phone number id.

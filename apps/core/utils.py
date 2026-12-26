@@ -276,6 +276,34 @@ def slugify_company_name(name: str) -> str:
     return slug or "tenant"
 
 
+#: Names a workspace may never take: its address <name>.<BASE_DOMAIN> would
+#: clash with the platform's own hosts.
+RESERVED_SUBDOMAINS = {
+    "public", "www", "api", "admin", "superadmin", "app", "apps", "mail", "smtp", "ftp",
+    "static", "media", "assets", "cdn", "ws", "help", "support", "status", "docs", "blog",
+    "dashboard", "login", "signup", "billing", "webhook", "webhooks",
+}
+
+
+def reserved_subdomains() -> set:
+    """RESERVED_SUBDOMAINS plus the first label of the super-admin and public API hosts."""
+    from urllib.parse import urlsplit
+
+    from django.conf import settings
+
+    names = set(RESERVED_SUBDOMAINS)
+    hosts = [getattr(settings, "SUPER_ADMIN_DOMAIN", "") or ""]
+    try:
+        hosts.append(urlsplit(public_api_base_url()).hostname or "")
+    except Exception:  # noqa: BLE001 — settings not ready
+        pass
+    for root in getattr(settings, "BASE_DOMAINS", [settings.BASE_DOMAIN]) or []:
+        for host in hosts:
+            if host and host.endswith("." + root):
+                names.add(host[: -len(root) - 1].split(".")[-1].lower())
+    return names
+
+
 def make_unique_schema_name(base_name: str) -> str:
     """
     Ensure the schema name is unique across all tenants.
@@ -287,7 +315,8 @@ def make_unique_schema_name(base_name: str) -> str:
     candidate = slug
     counter = 2
 
-    while Tenant.objects.filter(schema_name=candidate).exists():
+    reserved = reserved_subdomains()
+    while candidate in reserved or Tenant.objects.filter(schema_name=candidate).exists():
         candidate = f"{slug}_{counter}"
         counter += 1
 

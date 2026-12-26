@@ -862,6 +862,12 @@ class TenantFeaturesAPIView(APIView):
                     "lead_sources_limit": plan.lead_sources_limit,
                 },
             }
+            try:
+                from apps.ai import minutes as ai_minutes
+
+                plan_data["ai_minutes"] = ai_minutes.state()
+            except Exception:  # noqa: BLE001 — a display figure must not break sign-in
+                plan_data["ai_minutes"] = None
 
         # A module counts as active only when ALL of its features are enabled.
         modules = {

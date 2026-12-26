@@ -17,7 +17,7 @@ from rest_framework import generics, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.authentication.permissions import HasFeatureAccess, IsAuthenticatedAgent, IsTenantAdmin
+from apps.authentication.permissions import HasFeatureAccess, IsAuthenticatedAgent, IsTenantAdmin, feature_required
 from apps.automation.constants import Action, RunStatus, Trigger
 from apps.automation.models import Workflow, WorkflowRun
 from apps.automation.serializers import WorkflowRunSerializer, WorkflowSerializer
@@ -26,7 +26,8 @@ from apps.core.pagination import StandardResultsSetPagination
 
 
 class _Admin:
-    permission_classes = [IsAuthenticatedAgent, IsTenantAdmin, HasFeatureAccess]
+    permission_classes = [IsAuthenticatedAgent, IsTenantAdmin, HasFeatureAccess,
+                          feature_required(FeatureKey.OUTREACH)]
     required_feature = FeatureKey.FOLLOW_UP_AUTOMATION
 
 

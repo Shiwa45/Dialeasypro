@@ -43,11 +43,42 @@ class WhatsAppTemporaryError(WhatsAppError):
     Anything else is a refusal — sending the same thing again gets the same answer."""
 
 
+class WhatsAppBlockedError(WhatsAppError):
+    """The recipient is blocked in the CRM. Not the account's fault."""
+
+
+def _guard_blocked(send):
+    """Wrap a send_* method so nothing reaches a number the team blocked."""
+    import functools
+
+    @functools.wraps(send)
+    def wrapper(self, phone, *args, **kwargs):
+        from apps.communications.blocking import is_blocked
+
+        if is_blocked(phone):
+            raise WhatsAppBlockedError(
+                "This number is blocked on WhatsApp in the CRM. Unblock it from the WhatsApp Inbox to message it."
+            )
+        return send(self, phone, *args, **kwargs)
+
+    wrapper._blocked_guard = True
+    return wrapper
+
+
 class WhatsAppProviderBase:
     """Abstract base. Subclasses read what they need from `credentials`."""
 
     #: keys that must be present and non-empty in `credentials`
     required = ()
+
+    def __init_subclass__(cls, **kwargs):
+        # Every provider, every send path (single, bulk, workflows, test
+        # send) refuses a blocked number — one place, not one check per caller.
+        super().__init_subclass__(**kwargs)
+        for name in ("send_text", "send_template"):
+            fn = cls.__dict__.get(name)
+            if fn is not None and not getattr(fn, "_blocked_guard", False):
+                setattr(cls, name, _guard_blocked(fn))
 
     def __init__(self, credentials: dict | None = None):
         self.credentials = credentials or {}

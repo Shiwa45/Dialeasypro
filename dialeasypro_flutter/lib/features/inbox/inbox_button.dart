@@ -27,6 +27,8 @@ class _InboxButtonState extends State<InboxButton> with WidgetsBindingObserver {
   static const _interval = Duration(minutes: 1);
 
   int _unread = 0;
+  // Outreach isn't in the workspace's plan: no inbox to open.
+  bool _locked = false;
   Timer? _timer;
 
   @override
@@ -51,9 +53,12 @@ class _InboxButtonState extends State<InboxButton> with WidgetsBindingObserver {
 
   Future<void> _refresh() async {
     try {
-      final n = await InboxService.instance.unreadConversations();
+      final b = await InboxService.instance.badge();
       if (!mounted) return;
-      setState(() => _unread = n);
+      setState(() {
+        _unread = b.unread;
+        _locked = b.locked;
+      });
     } catch (_) {
       // Offline, signed out, or WhatsApp not set up: no badge.
     }
@@ -61,6 +66,7 @@ class _InboxButtonState extends State<InboxButton> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (_locked) return const SizedBox.shrink();
     return Stack(
       clipBehavior: Clip.none,
       children: [

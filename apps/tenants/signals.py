@@ -39,32 +39,28 @@ def tenant_post_schema_sync(sender, tenant, **kwargs):
 
     logger.info(f"[Tenant Signal] post_schema_sync for: {tenant.schema_name}")
 
-    try:
-        # 1. Set trial period
-        from django.conf import settings as django_settings
-        trial_days = getattr(django_settings, "DEFAULT_TRIAL_DAYS", 14)
-        tenant.set_trial(days=trial_days)
+    # Each step on its own: one failing step (say, the welcome email or the
+    # default admin) used to abort every step after it, so a workspace could
+    # be created with no Domain row — its <schema>.<BASE_DOMAIN> address then
+    # fell through to the public site and every webhook to it answered 404.
+    from django.conf import settings as django_settings
 
-        # 2. Create default tenant admin in the new schema
-        _create_default_tenant_admin(tenant)
-
-        # 3. Create default plan (starter) subscription
-        _create_default_subscription(tenant)
-
-        # 4. Register domains for ALL configured root domains
-        _register_tenant_domains(tenant)
-
-        # 5. Seed default call dispositions
-        _seed_default_dispositions(tenant)
-
-        # 6. Queue welcome email (Celery task)
-        _queue_welcome_email(tenant)
-
-    except Exception as exc:
-        logger.error(
-            f"[Tenant Signal] Error in post_schema_sync for {tenant.schema_name}: {exc}",
-            exc_info=True,
-        )
+    steps = (
+        ("trial", lambda: tenant.set_trial(days=getattr(django_settings, "DEFAULT_TRIAL_DAYS", 14))),
+        ("domains", lambda: _register_tenant_domains(tenant)),
+        ("admin", lambda: _create_default_tenant_admin(tenant)),
+        ("subscription", lambda: _create_default_subscription(tenant)),
+        ("dispositions", lambda: _seed_default_dispositions(tenant)),
+        ("welcome_email", lambda: _queue_welcome_email(tenant)),
+    )
+    for name, step in steps:
+        try:
+            step()
+        except Exception as exc:  # noqa: BLE001 — the next steps still run
+            logger.error(
+                f"[Tenant Signal] post_schema_sync step '{name}' failed for {tenant.schema_name}: {exc}",
+                exc_info=True,
+            )
 
 
 def _create_default_tenant_admin(tenant: Tenant):
@@ -204,13 +200,25 @@ def _register_tenant_domains(tenant: Tenant):
     for root_domain in base_domains:
         domain_str = f"{tenant.schema_name}.{root_domain}"
 
-        _, created = Domain.objects.get_or_create(
+        domain_obj, created = Domain.objects.get_or_create(
             domain=domain_str,
             defaults={
                 "tenant": tenant,
                 "is_primary": is_first,  # First domain is primary
             },
         )
+        if not created and domain_obj.tenant_id != tenant.pk:
+            # The address already belongs to another tenant (or the public
+            # site). It is never taken over; say so loudly instead of the old
+            # "already exists, skipping".
+            logger.error(
+                f"[Tenant Signal] Domain '{domain_str}' belongs to "
+                f"'{domain_obj.tenant.schema_name}', not {tenant.schema_name}. "
+                "This workspace will not be reachable on it — run "
+                "`manage.py ensure_tenant_domains` to review."
+            )
+            is_first = False
+            continue
 
         if created:
             logger.info(

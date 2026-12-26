@@ -70,6 +70,7 @@ class TenantBillingAPIView(APIView):
             "plan": self._plan(plan),
             "subscription": self._subscription(subscription, tenant),
             "usage": self._usage(plan),
+            "ai_minutes": self._ai_minutes(tenant),
             "features": self._features(plan, getattr(request, "tenant_features", None)),
             "invoices": InvoiceSerializer(
                 Invoice.objects.filter(tenant=tenant).order_by("-invoice_date", "-created_at")[:INVOICE_LIMIT],
@@ -119,6 +120,14 @@ class TenantBillingAPIView(APIView):
             "cancel_at_period_end": subscription.cancel_at_period_end,
             "is_active": subscription.status in SubscriptionStatus.ACTIVE_STATUSES,
         }
+
+    def _ai_minutes(self, tenant):
+        try:
+            from apps.ai import minutes
+
+            return minutes.state(tenant)
+        except Exception:  # noqa: BLE001 — a display figure must not break the page
+            return None
 
     def _usage(self, plan):
         """

@@ -226,6 +226,7 @@ def test_the_preview_shows_the_message_and_who_would_fail():
     Lead.objects.create(name="Asha", phone="+919812300501", city="Pune")
     Lead.objects.create(name="Ravi", phone="+919812300502", city="")
     req = APIRequestFactory().post("/x/", {"audience_filters": {}, "template": t.pk}, format="json")
+    req.has_feature = lambda key: True
     force_authenticate(req, user=admin)
     body = CampaignAudiencePreviewView.as_view()(req).data
     assert body["will_fail"] == 1
@@ -235,5 +236,6 @@ def test_the_preview_shows_the_message_and_who_would_fail():
 
     req = APIRequestFactory().post("/x/", {"audience_filters": {}, "template": t.pk,
                                            "variable_fallbacks": {"2": "your city"}}, format="json")
+    req.has_feature = lambda key: True
     force_authenticate(req, user=admin)
     assert CampaignAudiencePreviewView.as_view()(req).data["will_fail"] == 0

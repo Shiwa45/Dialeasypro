@@ -399,7 +399,7 @@ def test_switching_a_workflow_off_stops_waiting_runs():
 # API
 # ============================================================
 
-def _api(view, method, user, data=None, features=(FeatureKey.FOLLOW_UP_AUTOMATION,), **kw):
+def _api(view, method, user, data=None, features=(FeatureKey.FOLLOW_UP_AUTOMATION, FeatureKey.OUTREACH), **kw):
     request = getattr(APIRequestFactory(), method)("/x/", data or {}, format="json")
     force_authenticate(request, user=user)
     request.has_feature = lambda key: key in features

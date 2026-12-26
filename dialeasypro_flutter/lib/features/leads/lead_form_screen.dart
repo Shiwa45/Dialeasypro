@@ -125,7 +125,15 @@ class _LeadFormScreenState extends ConsumerState<LeadFormScreen> {
           : await LeadsService.instance.createLead(data);
       if (mounted) {
         AppToast.show(context, widget.leadId != null ? 'Updated!' : 'Lead created!', isSuccess: true);
-        context.go('/leads/${lead.id}');
+        // Not go(): that replaced the whole history with the lead's page, so
+        // after calling the new lead and saving the outcome, "back" had no
+        // page to return to and closed the app. An edit returns to the lead's
+        // page it came from; a new lead's page takes the form's place.
+        if (widget.leadId != null && context.canPop()) {
+          context.pop(true);
+        } else {
+          context.pushReplacement('/leads/${lead.id}');
+        }
       }
     } catch (e) {
       setState(() => _loading = false);
@@ -197,7 +205,8 @@ class _LeadFormScreenState extends ConsumerState<LeadFormScreen> {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: Text(widget.leadId != null ? 'Edit Lead' : 'New Lead'),
-        leading: IconButton(icon: const Icon(Icons.arrow_back, color: AppColors.black), onPressed: () => context.pop()),
+        leading: IconButton(icon: const Icon(Icons.arrow_back, color: AppColors.black),
+            onPressed: () => context.canPop() ? context.pop() : context.go('/leads')),
       ),
       body: _initial
           ? const Center(child: CircularProgressIndicator(color: AppColors.yellow))

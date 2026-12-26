@@ -6,7 +6,16 @@ from apps.reports.views import (
     AgentLoginReportView, MyPerformanceView,
 )
 
+from apps.reports.targets_views import (
+    AgentTargetBulkView, AgentTargetView, DashboardSettingsView, MyTargetView, TargetsOverviewView,
+)
+
 urlpatterns = [
+    path("targets/", TargetsOverviewView.as_view(), name="api_report_targets"),
+    path("targets/me/", MyTargetView.as_view(), name="api_report_targets_me"),
+    path("targets/agents/<int:pk>/", AgentTargetView.as_view(), name="api_report_target_agent"),
+    path("targets/bulk/", AgentTargetBulkView.as_view(), name="api_report_targets_bulk"),
+    path("dashboard-settings/", DashboardSettingsView.as_view(), name="api_report_dashboard_settings"),
     path("agent-performance/", AgentPerformanceReportView.as_view(), name="api_report_agent"),
     path("lead-sources/", LeadSourceReportView.as_view(), name="api_report_sources"),
     path("call-analytics/", CallAnalyticsReportView.as_view(), name="api_report_calls"),

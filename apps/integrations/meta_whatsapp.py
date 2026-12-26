@@ -1061,8 +1061,21 @@ def process_payload(payload: dict, config, webhook_log=None) -> dict:
 
     summary["by_account"] = {}
     summary["disabled"] = 0
+    summary["blocked"] = 0
+
+    from apps.communications.blocking import blocked_phones
+
+    try:
+        blocked = blocked_phones([m.phone for m in messages])
+    except Exception:  # noqa: BLE001 — a failed lookup must not drop the delivery
+        blocked = set()
 
     for message in messages:
+        if message.phone and message.phone in blocked:
+            # Blocked by the team: acknowledged and dropped — no message,
+            # no lead, no notification.
+            summary["blocked"] += 1
+            continue
         account = config_for_number(message.phone_number_id, fallback=config)
         if account is None or not account.inbound_enabled:
             # This number's account isn't receiving. Acknowledged, not stored:

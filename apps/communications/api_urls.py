@@ -13,6 +13,7 @@ from apps.communications.views import (
     WhatsAppAccountMakeDefaultView, WhatsAppAccountVerifyTokenView, WhatsAppSendersView,
     WhatsAppAccountMetaNumbersView, WhatsAppAccountReceiveSetupView,
     WhatsAppVerifyTokenView, WhatsAppConversationListView,
+    WhatsAppBlockedListView, WhatsAppUnblockView,
     WhatsAppInboxView, WhatsAppInboxSummaryView, WhatsAppInboxThreadView, WhatsAppInboxReadView,
     WhatsAppInboxContactsView, WhatsAppInboxContactThreadView, WhatsAppInboxContactReadView,
     WhatsAppInboxAddLeadView,
@@ -44,6 +45,8 @@ urlpatterns = [
     path("whatsapp/senders/", WhatsAppSendersView.as_view(), name="api_wa_senders"),
     # The inbox: leads who have written in, and what is unread.
     path("whatsapp/inbox/", WhatsAppInboxView.as_view(), name="api_wa_inbox"),
+    path("whatsapp/blocked/", WhatsAppBlockedListView.as_view(), name="api_wa_blocked"),
+    path("whatsapp/blocked/unblock/", WhatsAppUnblockView.as_view(), name="api_wa_unblock"),
     path("whatsapp/inbox/summary/", WhatsAppInboxSummaryView.as_view(), name="api_wa_inbox_summary"),
     path("whatsapp/inbox/contacts/", WhatsAppInboxContactsView.as_view(), name="api_wa_inbox_contacts"),
     path("whatsapp/inbox/contacts/<uuid:conversation_id>/", WhatsAppInboxContactThreadView.as_view(),

@@ -116,6 +116,18 @@ def transcribe_call(self, schema_name, call_id, force=False):
         analyse_call.delay(schema_name, str(call_id))
         return {"skipped": "already_transcribed"}
 
+    from apps.ai import minutes
+
+    ok, reason = minutes.can_transcribe(call_id)
+    if not ok:
+        # Out of AI minutes for the month: wait (pending) rather than fail —
+        # the backfill picks it up when minutes renew or are added.
+        if recording.transcript_status != TranscriptStatus.PENDING:
+            recording.transcript_status = TranscriptStatus.PENDING
+            recording.save(update_fields=["transcript_status"])
+        _mark_insight(call_id, InsightStatus.PENDING, reason)
+        return {"skipped": "ai_minutes_used_up"}
+
     recording.transcript_status = TranscriptStatus.PROCESSING
     recording.save(update_fields=["transcript_status"])
     _mark_insight(call_id, InsightStatus.PROCESSING)
@@ -159,6 +171,15 @@ def transcribe_call(self, schema_name, call_id, force=False):
         _mark_insight(call_id, InsightStatus.FAILED, f"Transcription failed: {exc}")
         logger.error("[ai] transcription failed for call %s: %s", call_id, exc)
         raise self.retry(exc=exc)
+
+    try:
+        from apps.calls.models import CallLog
+
+        call = CallLog.objects.filter(pk=call_id).only("pk", "duration_seconds").first()
+        if call is not None:
+            minutes.charge(call, recording.duration_seconds or call.duration_seconds or 0)
+    except Exception as exc:  # noqa: BLE001 — metering must never lose a transcript
+        logger.error("[ai] could not record AI minutes for call %s: %s", call_id, exc)
 
     recording.transcript = result["text"]
     recording.transcript_language = result["language"]

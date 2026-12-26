@@ -30,6 +30,12 @@ from apps.core.constants import DispositionCategory, LeadStatus
 logger = logging.getLogger(__name__)
 
 
+#: Answered calls that were not a real conversation: the line dropped, no
+#: common language, or the wrong person picked up. They lift a lead to
+#: Attempted, not Contacted — the pipeline's "Contacted" counted them before.
+NOT_A_CONVERSATION = frozenset({"call_dropped", "language_barrier", "wrong_person"})
+
+
 class OutcomeMismatch(ValueError):
     """The outcome belongs to the other group than the call status."""
 
@@ -48,7 +54,8 @@ def check_outcome_matches(disposition, is_connected: bool) -> None:
         )
 
 
-def next_status(current: str, target: str, connected: bool) -> tuple[str | None, bool]:
+def next_status(current: str, target: str, connected: bool, *,
+                conversation: bool = True) -> tuple[str | None, bool]:
     """
     The status a lead should move to after a call, or None to leave it.
     Returns (status, reopened).
@@ -58,7 +65,8 @@ def next_status(current: str, target: str, connected: bool) -> tuple[str | None,
     * A closed lead is reopened only by an answered call whose outcome names a
       pipeline stage; the reopen is reported so it can be logged.
     * Otherwise the lead only moves forward. Any dialled call lifts it to at
-      least Attempted, any answered call to at least Contacted.
+      least Attempted, any answered call that was a real conversation
+      (`conversation`, see NOT_A_CONVERSATION) to at least Contacted.
     """
     rank = LeadStatus.STAGE_RANK
     if current in LeadStatus.LOCKED_STATUSES:
@@ -72,7 +80,7 @@ def next_status(current: str, target: str, connected: bool) -> tuple[str | None,
             return target, True
         return None, False
 
-    floor = LeadStatus.CONTACTED if connected else LeadStatus.ATTEMPTED
+    floor = LeadStatus.CONTACTED if connected and conversation else LeadStatus.ATTEMPTED
     best = current
     for candidate in (target, floor):
         if candidate in rank and rank[candidate] > rank.get(best, -1):
@@ -184,7 +192,10 @@ def _apply_call_outcome(call, *, actor=None, new_dial: bool = True, followup_at=
         fields += ["has_been_worked", "locked_by", "locked_at", "lock_expires_at", "locked_queue"]
 
     target = (disposition.lead_status if disposition else "") or ""
-    status, reopened = next_status(old_status, target, call.is_connected)
+    status, reopened = next_status(
+        old_status, target, call.is_connected,
+        conversation=not (disposition is not None and disposition.slug in NOT_A_CONVERSATION),
+    )
     if status:
         lead.status = status
         fields.append("status")

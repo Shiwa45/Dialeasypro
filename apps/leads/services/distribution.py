@@ -82,7 +82,8 @@ def current_open_counts(agents) -> dict[int, int]:
 
 
 def plan(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_ROBIN,
-         max_per_agent: int | None = None) -> tuple[dict[int, list[int]], list[int]]:
+         max_per_agent: int | None = None,
+         cap_includes_existing: bool = True) -> tuple[dict[int, list[int]], list[int]]:
     """
     Work out who gets what. Pure computation — touches no rows.
 
@@ -93,9 +94,13 @@ def plan(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_ROBIN,
     the admin "40 of 200 could not be placed", and those leads stay unassigned
     and visible rather than quietly landing on an overloaded agent.
 
-    `max_per_agent` is a ceiling on an agent's TOTAL open leads, not on how
-    many this run may add — a cap that ignored existing load would let a
-    repeated distribute pile up without limit.
+    By default `max_per_agent` is a ceiling on an agent's TOTAL open leads,
+    not on how many this run may add — a cap that ignored existing load would
+    let a repeated import auto-assign pile up without limit.
+
+    With `cap_includes_existing=False` it is how many leads each agent may get
+    from THIS run, whatever they already hold — what the Lead Batches screen's
+    "Max leads per agent" means ("give each of them at most 100 of these").
     """
     buckets: dict[int, list[int]] = defaultdict(list)
     if not lead_ids or not agents:
@@ -104,6 +109,8 @@ def plan(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_ROBIN,
     # Remaining headroom per agent. None = unlimited.
     if max_per_agent is None:
         headroom = {a.pk: None for a in agents}
+    elif not cap_includes_existing:
+        headroom = {a.pk: max_per_agent for a in agents}
     else:
         existing = current_open_counts(agents)
         headroom = {a.pk: max(0, max_per_agent - existing.get(a.pk, 0)) for a in agents}
@@ -116,8 +123,11 @@ def plan(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_ROBIN,
 
     if method == Method.LEAST_LOADED:
         # Fewest open leads first, then round-robin from there. Ties break on
-        # agent pk so the result is stable across runs.
-        existing = current_open_counts(agents)
+        # agent pk so the result is stable across runs. With a per-assignment
+        # cap, what agents already hold doesn't count: everyone starts level.
+        existing = (current_open_counts(agents)
+                    if cap_includes_existing or max_per_agent is None
+                    else {a.pk: 0 for a in agents})
         ordered = sorted(agents, key=lambda a: (existing.get(a.pk, 0), a.pk))
         # Track a live count so the agent who just received one drops down the
         # order — otherwise the least-loaded agent takes every single lead.
@@ -200,7 +210,8 @@ def apply(buckets: dict[int, list[int]], *, actor=None) -> dict[int, int]:
 
 
 def distribute(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_ROBIN,
-               max_per_agent: int | None = None, actor=None) -> dict:
+               max_per_agent: int | None = None, actor=None,
+               cap_includes_existing: bool = True) -> dict:
     """
     Plan and apply in one call, with a result shaped for the API response.
 
@@ -208,7 +219,8 @@ def distribute(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_
     the pks — a UI that only gets names cannot link anywhere, and two agents
     can share a name.
     """
-    buckets, leftover = plan(lead_ids, agents, method=method, max_per_agent=max_per_agent)
+    buckets, leftover = plan(lead_ids, agents, method=method, max_per_agent=max_per_agent,
+                             cap_includes_existing=cap_includes_existing)
     applied = apply(buckets, actor=actor)
 
     by_pk = {a.pk: a for a in agents}
@@ -221,6 +233,10 @@ def distribute(lead_ids: list[int], agents: list, *, method: str = Method.ROUND_
     }
     if leftover:
         result["message"] = (
+            f"{len(leftover)} lead(s) stayed unassigned — every selected agent got the "
+            f"maximum of {max_per_agent} for this assignment. Assign the rest again, "
+            f"raise the maximum or add agents."
+            if not cap_includes_existing else
             f"{len(leftover)} lead(s) stayed unassigned — every selected agent is at "
             f"the {max_per_agent}-lead cap. Raise the cap or add agents."
         )

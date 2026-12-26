@@ -176,13 +176,15 @@ def test_a_callback_does_not_drop_a_lead_in_negotiation(asha, outcomes):
     assert lead.status == "negotiation"
 
 
-def test_an_answered_call_without_a_status_rule_makes_the_lead_contacted(asha, outcomes):
+def test_an_answered_call_that_was_no_real_conversation_stays_attempted(asha, outcomes):
+    # Language barrier / call dropped / wrong person are answered calls but
+    # not a conversation: the pipeline's "Contacted" must not count them.
     lead = _lead(asha, status="attempted")
 
     _call(asha, lead, outcomes["language_barrier"])
 
     lead.refresh_from_db()
-    assert lead.status == "contacted"
+    assert lead.status == "attempted"
 
 
 def test_an_unanswered_call_makes_a_new_lead_attempted(asha, outcomes):
@@ -644,3 +646,9 @@ def test_the_backfill_summarises_existing_leads(asha, outcomes):
     assert lead.status == "contacted"
     assert lead.last_disposition == outcomes["language_barrier"]
     assert FollowUp.objects.filter(lead=lead, is_auto=True, is_completed=False).count() == 1
+
+
+def test_an_answered_call_that_was_no_conversation_stops_at_attempted():
+    assert next_status("new", "", True, conversation=False)[0] == "attempted"
+    assert next_status("attempted", "", True, conversation=False)[0] is None
+    assert next_status("new", "", True)[0] == "contacted"

@@ -12,6 +12,7 @@
 // ============================================================
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -84,11 +85,17 @@ class _InboxScreenState extends State<InboxScreen> with WidgetsBindingObserver {
         _loading = false;
         _error = null;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
+      final locked = e is DioException && e.response?.statusCode == 402;
       setState(() {
         _loading = false;
-        if (!quiet || _rows.isEmpty) _error = 'Could not load the inbox. Pull down to try again.';
+        if (locked) {
+          _rows = [];
+          _error = 'WhatsApp Inbox isn\u2019t included in your plan. Ask your admin to add Outreach.';
+        } else if (!quiet || _rows.isEmpty) {
+          _error = 'Could not load the inbox. Pull down to try again.';
+        }
       });
     }
   }

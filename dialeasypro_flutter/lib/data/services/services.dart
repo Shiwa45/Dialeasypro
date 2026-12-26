@@ -78,6 +78,23 @@ class LeadsService {
 
   /// The campaigns this agent works (a member of, or holding leads in), with
   /// a count of their own leads in each. Empty on an older server.
+  /// The sources the agent's leads came from, with counts (for the source
+  /// filter). Empty on a server too old to have the endpoint.
+  Future<List<({String value, String label, int count})>> leadSources() async {
+    try {
+      final r = await _dio.get('/leads/sources/');
+      final rows = r.data is List ? r.data as List : const [];
+      return [
+        for (final s in rows)
+          if (s is Map && s['value'] != null)
+            (value: '${s['value']}', label: '${s['label'] ?? s['value']}', count: (s['count'] as num?)?.toInt() ?? 0),
+      ];
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return const [];
+      rethrow;
+    }
+  }
+
   Future<List<LeadCampaign>> listCampaigns() async {
     try {
       final r = await _dio.get('/leads/campaigns/', queryParameters: {'include_archived': 'false'});
@@ -269,9 +286,16 @@ class InboxService {
   }
 
   /// Conversations with unread messages (for the badge).
-  Future<int> unreadConversations() async {
+  Future<int> unreadConversations() async => (await badge()).unread;
+
+  /// The badge, and whether the inbox is locked (Outreach not in the plan).
+  Future<({int unread, bool locked})> badge() async {
     final r = await _dio.get('/comms/whatsapp/inbox/summary/');
-    return (r.data['unread_conversations'] as int?) ?? 0;
+    final data = r.data is Map ? r.data as Map : const {};
+    return (
+      unread: (data['unread_conversations'] as int?) ?? 0,
+      locked: data['locked'] == true,
+    );
   }
 
   Future<InboxThread> thread(int leadId) async {
@@ -293,6 +317,8 @@ class ReportsService {
   Future<Map<String, dynamic>> dailyActivity() async => (await _dio.get('/reports/daily-activity/')).data;
   Future<Map<String, dynamic>> callAnalytics() async => (await _dio.get('/reports/call-analytics/')).data;
   Future<Map<String, dynamic>> conversionFunnel() async => (await _dio.get('/reports/conversion-funnel/')).data;
+  /// Target vs Achievement for the signed-in agent (today … since joining, with guidance).
+  Future<Map<String, dynamic>> myTarget() async => (await _dio.get('/reports/targets/me/')).data;
 }
 
 // ============================================================

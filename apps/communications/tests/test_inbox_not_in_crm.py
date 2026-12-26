@@ -61,6 +61,7 @@ def agent():
 def _call(view, user, method="get", data=None, **kw):
     factory = APIRequestFactory()
     req = getattr(factory, method)("/x/", data or {}, format="json")
+    req.has_feature = lambda key: True  # Outreach on
     force_authenticate(req, user=user)
     resp = view.as_view()(req, **kw)
     resp.render()

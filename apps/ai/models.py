@@ -89,3 +89,26 @@ class CallInsight(TimeStampedModel):
 
     def __str__(self):
         return f"Insight for call {self.call_id} ({self.status})"
+
+
+class AIMinutesUsage(models.Model):
+    """
+    AI minutes one call used: written once, when its recording is transcribed.
+
+    A call that fails to transcribe (no speech, an unreadable file, a provider
+    error) never gets a row, so it uses nothing. Transcribing the same call
+    again (a re-run) does not charge it twice.
+    """
+
+    call = models.OneToOneField("calls.CallLog", on_delete=models.CASCADE, related_name="ai_minutes")
+    month = models.CharField(max_length=7, db_index=True, help_text="YYYY-MM it was charged to.")
+    seconds = models.PositiveIntegerField(default=0)
+    minutes = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "AI minutes used by a call"
+        verbose_name_plural = "AI minutes used"
+
+    def __str__(self):
+        return f"{self.call_id}: {self.minutes} min ({self.month})"

@@ -42,6 +42,11 @@ from apps.communications.serializers import (
 )
 from apps.core.constants import AgentRole, FeatureKey
 from apps.core.pagination import StandardResultsSetPagination
+
+# The Outreach screens (WhatsApp Inbox, Bulk Campaigns, …): in the plan on
+# Business and up, an add-on on Starter and Growth. Sending to one lead from
+# its page is not behind this.
+OutreachRequired = feature_required(FeatureKey.OUTREACH)
 from apps.superadmin.models import AuditLog
 from apps.core.constants import AuditAction
 
@@ -505,7 +510,7 @@ class BulkCampaignListCreateView(generics.ListCreateAPIView):
     POST /api/v1/comms/campaigns/  → Create draft campaign
     """
 
-    permission_classes = [IsManagerOrAdmin]
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
     pagination_class = StandardResultsSetPagination
 
     def get_serializer_class(self):
@@ -626,7 +631,7 @@ class CampaignAudiencePreviewView(APIView):
 
     # Manager/admin only, like campaigns themselves. Any agent could call
     # this and count every lead in the tenant, past their own visibility.
-    permission_classes = [IsManagerOrAdmin]
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
 
     def post(self, request):
         filters = request.data.get("audience_filters") or {}
@@ -668,7 +673,7 @@ class CampaignAudiencePreviewView(APIView):
 class BulkCampaignDetailView(generics.RetrieveAPIView):
     """GET /api/v1/comms/campaigns/{id}/ — Campaign detail with live stats."""
 
-    permission_classes = [IsManagerOrAdmin]
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
     serializer_class = BulkCampaignSerializer
 
     def get_queryset(self):
@@ -684,7 +689,7 @@ class CampaignRecipientListView(APIView):
     which customers failed, or why.
     """
 
-    permission_classes = [IsManagerOrAdmin]
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
 
     def get(self, request, pk):
         from apps.communications.models import CampaignRecipient
@@ -725,7 +730,7 @@ class BulkCampaignLaunchView(APIView):
     and not only at creation, since a plan can lapse between the two.
     """
 
-    permission_classes = [IsManagerOrAdmin]
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
 
     def post(self, request, pk):
         try:
@@ -818,7 +823,7 @@ class BulkCampaignLaunchView(APIView):
 class BulkCampaignPauseView(APIView):
     """POST /api/v1/comms/campaigns/{id}/pause/ — Pause a running campaign."""
 
-    permission_classes = [IsManagerOrAdmin]
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
 
     def post(self, request, pk):
         try:
@@ -879,7 +884,7 @@ def _test_account(request, config):
     from django.utils import timezone
 
     from apps.communications.providers.whatsapp import (
-        WhatsAppError, provider_class, verify_config,
+        WhatsAppBlockedError, WhatsAppError, provider_class, verify_config,
     )
 
     phone = (request.data.get("phone") or "").strip()
@@ -903,6 +908,10 @@ def _test_account(request, config):
     provider = provider_class(config.provider)(dict(config.credentials or {}))
     try:
         msg_id = provider.send_text(phone=phone, message=message)
+    except WhatsAppBlockedError as exc:
+        # The number, not the account: leave the account as it was.
+        return Response({"ok": False, "error": "blocked", "message": str(exc)},
+                        status=status.HTTP_400_BAD_REQUEST)
     except WhatsAppError as exc:
         config.is_active = False
         config.last_error = str(exc)[:500]
@@ -1439,7 +1448,7 @@ class WhatsAppInboxView(generics.GenericAPIView):
     person sees the conversations on leads they may see (agents: their own).
     """
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent, OutreachRequired]
     pagination_class = StandardResultsSetPagination
 
     def get(self, request):
@@ -1450,6 +1459,11 @@ class WhatsAppInboxView(generics.GenericAPIView):
         return self.get_paginated_response([_inbox_row(lead, accounts) for lead in page])
 
 
+def _has_outreach(request) -> bool:
+    check = getattr(request, "has_feature", None)
+    return bool(check and check(FeatureKey.OUTREACH))
+
+
 class WhatsAppInboxSummaryView(APIView):
     """GET /api/v1/comms/whatsapp/inbox/summary/ — unread totals for the badge."""
 
@@ -1458,7 +1472,18 @@ class WhatsAppInboxSummaryView(APIView):
     def get(self, request):
         from apps.communications import inbox
 
+        if not _has_outreach(request):
+            # Outreach is locked on this plan: an empty badge, not a 402 on
+            # every page load.
+            return Response({"unread_conversations": 0, "unread_messages": 0,
+                             "not_in_crm_conversations": 0, "not_in_crm_unread": 0, "locked": True})
         return Response({**inbox.summary(request.user), **inbox.contact_summary(request.user)})
+
+
+def _is_blocked(phone) -> bool:
+    from apps.communications.blocking import is_blocked
+
+    return is_blocked(phone)
 
 
 def _inbox_lead(request, lead_id):
@@ -1476,7 +1501,7 @@ class WhatsAppInboxThreadView(APIView):
     not mark it read — the client posts to read/ when the thread is on screen.
     """
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent]  # one lead's chat: also its WhatsApp tab, so not behind Outreach
 
     def get(self, request, lead_id):
         from django.db.models import Max
@@ -1507,6 +1532,7 @@ class WhatsAppInboxThreadView(APIView):
             "unread": inbox.unread_count(lead),
             "last_account_id": last_account.pk if last_account else None,
             "last_account_label": last_account.sender_label if last_account else None,
+            "blocked": _is_blocked(lead.phone),
             "messages": WhatsAppMessageSerializer(messages, many=True).data,
         })
 
@@ -1514,7 +1540,7 @@ class WhatsAppInboxThreadView(APIView):
 class WhatsAppInboxReadView(APIView):
     """POST /api/v1/comms/whatsapp/inbox/{lead_id}/read/ — the thread was opened."""
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent]  # one lead's chat: also its WhatsApp tab, so not behind Outreach
 
     def post(self, request, lead_id):
         from apps.communications import inbox
@@ -1562,7 +1588,7 @@ class WhatsAppInboxContactsView(generics.GenericAPIView):
     messages wait here until someone adds them as a lead.
     """
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent, OutreachRequired]
     pagination_class = StandardResultsSetPagination
 
     def get(self, request):
@@ -1581,7 +1607,7 @@ def _contact_or_404(request, conversation_id):
 class WhatsAppInboxContactThreadView(APIView):
     """GET /api/v1/comms/whatsapp/inbox/contacts/{conversation_id}/ — their messages."""
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent, OutreachRequired]
 
     def get(self, request, conversation_id):
         from apps.communications import inbox
@@ -1610,6 +1636,7 @@ class WhatsAppInboxContactThreadView(APIView):
                 "campaign_name": conv.meta_campaign_name,
             },
             "existing_lead": existing,
+            "blocked": _is_blocked(conv.contact_phone),
             "window": inbox.window(last_inbound),
             "messages": WhatsAppMessageSerializer(messages, many=True).data,
         })
@@ -1618,7 +1645,7 @@ class WhatsAppInboxContactThreadView(APIView):
 class WhatsAppInboxContactReadView(APIView):
     """POST /api/v1/comms/whatsapp/inbox/contacts/{conversation_id}/read/"""
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent, OutreachRequired]
 
     def post(self, request, conversation_id):
         from apps.communications import inbox
@@ -1640,7 +1667,7 @@ class WhatsAppInboxAddLeadView(APIView):
     Agents may only give the lead to themselves.
     """
 
-    permission_classes = [IsAuthenticatedAgent]
+    permission_classes = [IsAuthenticatedAgent, OutreachRequired]
 
     def post(self, request, conversation_id):
         from apps.authentication.models import Agent
@@ -1879,3 +1906,54 @@ class WhatsAppMediaStorageView(APIView):
         from apps.communications import wa_media
 
         return Response(wa_media.state())
+
+
+# ============================================================
+# Blocking a number (WhatsApp Inbox → ⋯ → Block)
+# ============================================================
+
+class WhatsAppBlockedListView(APIView):
+    """
+    GET  /api/v1/comms/whatsapp/blocked/            the blocked numbers
+    POST /api/v1/comms/whatsapp/blocked/            {phone, reason?, name?}  block one
+    POST /api/v1/comms/whatsapp/blocked/unblock/    {phone}                  unblock one
+
+    Admins and managers. A blocked number's messages are dropped and nothing
+    is sent to it; on Meta numbers WhatsApp is asked to block it as well.
+    """
+
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
+
+    def get(self, request):
+        from apps.communications.blocking import describe
+        from apps.communications.models import WhatsAppBlockedNumber
+
+        rows = WhatsAppBlockedNumber.objects.select_related("blocked_by")[:500]
+        return Response({"results": [describe(r) for r in rows]})
+
+    def post(self, request):
+        from apps.communications import blocking
+
+        phone = str(request.data.get("phone") or "").strip()
+        try:
+            row = blocking.block(
+                phone, by=request.user,
+                reason=str(request.data.get("reason") or ""),
+                name=str(request.data.get("name") or ""),
+            )
+        except ValueError as exc:
+            return Response({"error": "invalid_phone", "message": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(blocking.describe(row), status=status.HTTP_201_CREATED)
+
+
+class WhatsAppUnblockView(APIView):
+    permission_classes = [IsManagerOrAdmin, OutreachRequired]
+
+    def post(self, request):
+        from apps.communications import blocking
+
+        phone = str(request.data.get("phone") or "").strip()
+        if not blocking.unblock(phone):
+            return Response({"error": "not_blocked", "message": "That number is not blocked."},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response({"phone": phone, "blocked": False})

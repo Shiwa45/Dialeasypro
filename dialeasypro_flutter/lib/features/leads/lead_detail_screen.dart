@@ -197,9 +197,15 @@ class _LeadDetailScreenState extends ConsumerState<LeadDetailScreen> with Single
         headerSliverBuilder: (_, __) => [
           SliverAppBar(
             pinned: true, expandedHeight: 200, backgroundColor: AppColors.white,
-            leading: IconButton(icon: const Icon(Icons.arrow_back, color: AppColors.black), onPressed: () => context.pop()),
+            // Opened as the first page (a notification, a new lead): back goes
+            // to the leads list rather than closing the app.
+            leading: IconButton(icon: const Icon(Icons.arrow_back, color: AppColors.black),
+                onPressed: () => context.canPop() ? context.pop() : context.go('/leads')),
             actions: [
-              IconButton(icon: const Icon(Icons.edit_outlined, color: AppColors.black), onPressed: () => context.push('/leads/${lead.id}/edit')),
+              IconButton(icon: const Icon(Icons.edit_outlined, color: AppColors.black), onPressed: () async {
+                await context.push('/leads/${lead.id}/edit');
+                ref.invalidate(_leadDetailProvider(lead.id));
+              }),
               PopupMenuButton<String>(
                 icon: const Icon(Icons.more_vert, color: AppColors.black),
                 shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10)), side: BorderSide(color: AppColors.line, width: 1)),

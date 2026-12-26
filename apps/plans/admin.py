@@ -165,6 +165,7 @@ class PlanAdmin(ModelAdmin):
                     "custom_fields_limit",
                     "lead_sources_limit",
                     "whatsapp_templates_limit",
+                    "ai_minutes_per_month",
                     "data_retention_days",
                 ),
             },

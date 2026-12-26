@@ -56,6 +56,11 @@ final leadCampaignsProvider = FutureProvider<List<LeadCampaign>>(
   (ref) => LeadsService.instance.listCampaigns(),
 );
 
+/// The sources of the agent's leads, for the filter sheet's SOURCE section.
+final leadSourcesProvider = FutureProvider.autoDispose<List<({String value, String label, int count})>>(
+  (ref) => LeadsService.instance.leadSources(),
+);
+
 /// A campaign's chip colour ('#RRGGBB'), with a fallback for anything odd.
 Color campaignColor(String? hex) {
   final h = (hex ?? '').replaceFirst('#', '');
@@ -535,6 +540,35 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
     ];
   }
 
+  /// SOURCE: where the leads came from (IndiaMART, Website, Facebook…). Only
+  /// sources the agent actually has leads from are offered, with counts.
+  List<Widget> _sourceSection() {
+    final async = ref.watch(leadSourcesProvider);
+    final list = async.valueOrNull ?? const [];
+    if (async.isLoading && list.isEmpty) {
+      return const [
+        Text('SOURCE', style: AppTextStyles.label),
+        SizedBox(height: 8),
+        LinearProgressIndicator(minHeight: 2),
+        SizedBox(height: 16),
+      ];
+    }
+    final selectedMissing = _f.source.isNotEmpty && !list.any((s) => s.value == _f.source);
+    if (list.isEmpty && !selectedMissing) return const [];
+    return [
+      const Text('SOURCE', style: AppTextStyles.label),
+      const SizedBox(height: 8),
+      Wrap(spacing: 6, runSpacing: 6, children: [
+        for (final s in list)
+          _option('${s.label} (${s.count})', s.value, _f.source, (v) => _f = _f.copyWith(source: v)),
+        if (selectedMissing)
+          _option(Fmt.sourceLabels[_f.source] ?? _f.source, _f.source, _f.source,
+              (v) => _f = _f.copyWith(source: v)),
+      ]),
+      const SizedBox(height: 16),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
@@ -554,6 +588,7 @@ class _FilterSheetState extends ConsumerState<_FilterSheet> {
           _option(e.value, e.key, _f.status, (v) => _f = _f.copyWith(status: v))
         ).toList()),
         const SizedBox(height: 16),
+        ..._sourceSection(),
         ..._campaignSection(),
         const Text('PRIORITY', style: AppTextStyles.label),
         const SizedBox(height: 8),
@@ -615,6 +650,13 @@ class _ActiveFiltersBar extends ConsumerWidget {
             if (filter.priority.isNotEmpty) Padding(
               padding: const EdgeInsets.only(left: 6),
               child: TagChip(label: filter.priority, backgroundColor: AppColors.black, textColor: AppColors.white),
+            ),
+            if (filter.source.isNotEmpty) Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: TagChip(
+                label: Fmt.sourceLabels[filter.source] ?? filter.source,
+                backgroundColor: AppColors.black, textColor: AppColors.white,
+              ),
             ),
             if (filter.campaign.isNotEmpty) Padding(
               padding: const EdgeInsets.only(left: 6),

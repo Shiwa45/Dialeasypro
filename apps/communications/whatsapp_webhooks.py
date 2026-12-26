@@ -203,6 +203,11 @@ def record_inbound(provider: str, message: Inbound, account=None):
     ).exists():
         return  # a provider retry
 
+    from apps.communications.blocking import is_blocked
+
+    if is_blocked(phone):
+        return  # blocked by the team: dropped, like on WhatsApp itself
+
     lead = lead_for_number(phone)
     if lead is None:
         logger.info(f"[WA Webhook] Inbound from unknown number (provider={provider})")

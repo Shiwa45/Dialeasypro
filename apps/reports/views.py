@@ -377,6 +377,18 @@ class ConversionFunnelView(APIView):
             ]
             closed_stages = [LeadStatus.NOT_INTERESTED, LeadStatus.LOST, LeadStatus.INVALID, LeadStatus.DUPLICATE]
             counts = {r["status"]: r["n"] for r in qs.order_by().values("status").annotate(n=Count("id"))}
+            # "Contacted" means a real conversation happened. Leads that only
+            # reached Contacted through an answered call that dropped, hit a
+            # language barrier or reached the wrong person (before that rule
+            # existed) are shown as Attempted.
+            from apps.calls.services.outcomes import NOT_A_CONVERSATION
+
+            not_talked = qs.filter(
+                status=LeadStatus.CONTACTED, last_disposition__slug__in=NOT_A_CONVERSATION,
+            ).count()
+            if not_talked:
+                counts[LeadStatus.CONTACTED] = counts.get(LeadStatus.CONTACTED, 0) - not_talked
+                counts[LeadStatus.ATTEMPTED] = counts.get(LeadStatus.ATTEMPTED, 0) + not_talked
             labels = dict(LeadStatus.CHOICES)
 
             def row(stage):

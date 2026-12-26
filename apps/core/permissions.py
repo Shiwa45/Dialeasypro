@@ -238,17 +238,23 @@ def feature_required(feature_key):
             feature_required(FeatureKey.BULK_WHATSAPP)
         ]
     """
-    return type(
-        f"Requires_{feature_key}",
-        (HasFeatureAccess,),
-        {
-            "required_feature": feature_key,
-            "message": (
-                f"Your current plan doesn't include access to this feature. "
-                f"Please upgrade to unlock it."
-            ),
-        },
-    )
+    class _Required(HasFeatureAccess):
+        required_feature = feature_key
+        message = (
+            "Your current plan doesn't include access to this feature. "
+            "Please upgrade to unlock it."
+        )
+
+        def has_permission(self, request, view):
+            # Check THIS key, even on a view whose own required_feature names
+            # another one (a view can need two features).
+            if hasattr(request, "has_feature") and request.has_feature(feature_key):
+                return True
+            from apps.core.exceptions import FeatureNotEnabledException
+            raise FeatureNotEnabledException(feature_key=feature_key)
+
+    _Required.__name__ = _Required.__qualname__ = f"Requires_{feature_key}"
+    return _Required
 
 
 def require_feature(request, feature_key):

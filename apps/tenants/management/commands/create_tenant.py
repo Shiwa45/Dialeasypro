@@ -94,6 +94,13 @@ class Command(BaseCommand):
         # Determine schema name
         schema_name = options.get("schema") or make_unique_schema_name(options["company"])
 
+        from apps.core.utils import reserved_subdomains
+
+        if schema_name in reserved_subdomains():
+            raise CommandError(
+                f"'{schema_name}' is reserved (it would clash with a platform address). "
+                "Use --schema to choose another name."
+            )
         if Tenant.objects.filter(schema_name=schema_name).exists():
             raise CommandError(
                 f"Schema '{schema_name}' already exists. "

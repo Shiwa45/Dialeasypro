@@ -48,6 +48,10 @@ class FeatureKey:
     EMAIL_CAMPAIGNS = "email_campaigns"
     SMS_CAMPAIGNS = "sms_campaigns"
     WHATSAPP_INCOMING = "whatsapp_incoming"
+    # The Outreach screens: WhatsApp Inbox, Communications, Bulk Campaigns and
+    # Workflows. In Business/Enterprise; an add-on (ModuleKey.OUTREACH) on
+    # Starter and Growth. Sending a WhatsApp from a lead's page is not part of it.
+    OUTREACH = "outreach"
 
     # ---- Call Features -------------------------------------
     CALL_RECORDING_ACCESS = "call_recording_access"
@@ -118,7 +122,7 @@ class FeatureKey:
         GENERIC_WEBHOOK, OUTBOUND_WEBHOOK, ZAPIER_INTEGRATION,
         WHATSAPP_SINGLE_PROVIDER, WHATSAPP_MULTI_PROVIDER, BULK_WHATSAPP,
         BULK_EMAIL, BULK_SMS, ONE_CLICK_WHATSAPP, ONE_CLICK_EMAIL, ONE_CLICK_SMS,
-        EMAIL_CAMPAIGNS, SMS_CAMPAIGNS, WHATSAPP_INCOMING,
+        EMAIL_CAMPAIGNS, SMS_CAMPAIGNS, WHATSAPP_INCOMING, OUTREACH,
         CALL_RECORDING_ACCESS, CALL_RECORDING_DOWNLOAD, CLOUD_TELEPHONY, AUTO_DIALER,
         CALL_QUEUES,
         CUSTOM_FIELDS, LEAD_SCORING, LEAD_PIPELINE, LEAD_IMPORT, LEAD_EXPORT,
@@ -184,6 +188,7 @@ class FeatureKey:
         API_ACCESS: "REST API Access",
         WHITE_LABEL: "White-label Branding",
         PRIORITY_SUPPORT: "Priority Support",
+        OUTREACH: "Outreach — WhatsApp Inbox, Communications, Bulk Campaigns, Workflows",
         AI_CALL_TRANSCRIPTION: "AI Call Transcription",
         AI_CALL_INSIGHTS: "AI Call Summary (sentiment, coaching)",
         HRMS_ATTENDANCE: "HRMS — Attendance & Timesheets",
@@ -221,15 +226,17 @@ class ModuleKey:
     HRMS = "hrms"
     ERP_SALES = "erp_sales"
     RECRUITMENT = "recruitment"
+    OUTREACH = "outreach"
 
     CHOICES = [
         (AI_SUITE, "AI Suite"),
         (HRMS, "HRMS"),
         (ERP_SALES, "ERP — Sales Ops"),
         (RECRUITMENT, "Recruitment (ATS)"),
+        (OUTREACH, "Outreach"),
     ]
 
-    ALL = [AI_SUITE, HRMS, ERP_SALES, RECRUITMENT]
+    ALL = [AI_SUITE, HRMS, ERP_SALES, RECRUITMENT, OUTREACH]
 
     # module → the feature keys it unlocks
     FEATURES = {
@@ -250,6 +257,9 @@ class ModuleKey:
             FeatureKey.ERP_SALES_ORDERS,
             FeatureKey.ERP_CUSTOMER_INVOICING,
             FeatureKey.TALLY_INTEGRATION,
+        ],
+        OUTREACH: [
+            FeatureKey.OUTREACH,
         ],
         RECRUITMENT: [
             FeatureKey.ATS_JOB_OPENINGS,

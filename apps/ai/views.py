@@ -353,6 +353,15 @@ class CallSummariseView(_CallScopedView):
                 status=status.HTTP_402_PAYMENT_REQUIRED,
             )
 
+        if needs_transcript:
+            from apps.ai import minutes
+
+            ok, reason = minutes.can_transcribe(call.pk)
+            if not ok:
+                return Response({"error": "ai_minutes_used_up", "message": reason,
+                                 "minutes": minutes.state()},
+                                status=status.HTTP_403_FORBIDDEN)
+
         if insight is None:
             insight = CallInsight(call=call)
         insight.status = InsightStatus.PROCESSING
@@ -500,7 +509,11 @@ class AIUsageView(APIView):
         waiting = CallRecording.objects.exclude(cloud_url="", file="").exclude(
             transcript_status="done"
         )
+        from apps.ai import minutes
+
         return Response({
+            # This month's AI minutes against the plan's allowance.
+            "minutes": minutes.state(),
             # Whether this tenant's AI providers have keys. Without them nothing is
             # ever transcribed and the screen had no way of saying so.
             "gemini_configured": is_enabled(),

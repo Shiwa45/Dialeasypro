@@ -6,14 +6,17 @@ import '../../core/theme/colors.dart';
 import '../../core/widgets/widgets.dart';
 import '../../data/services/api_client.dart';
 import '../../data/services/services.dart';
+import 'target_card.dart';
 
 final _reportsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((_) async {
   final results = await Future.wait([
     ReportsService.instance.dailyActivity(),
     ReportsService.instance.conversionFunnel(),
     ReportsService.instance.callAnalytics(),
+    // Targets are optional: an older server without them must not break the screen.
+    ReportsService.instance.myTarget().catchError((_) => <String, dynamic>{}),
   ]);
-  return {'daily': results[0], 'funnel': results[1], 'calls': results[2]};
+  return {'daily': results[0], 'funnel': results[1], 'calls': results[2], 'target': results[3]};
 });
 
 class ReportsScreen extends ConsumerWidget {
@@ -46,7 +49,13 @@ class ReportsScreen extends ConsumerWidget {
             final callTrend = (calls['daily_trend'] as List?) ?? [];
             final summary = calls['summary'] as Map<String, dynamic>? ?? {};
 
+            final target = data['target'] as Map<String, dynamic>? ?? {};
+
             return ListView(padding: const EdgeInsets.all(16), children: [
+              if (target['periods'] != null) ...[
+                TargetAchievementCard(data: target).animate().fadeIn(),
+                const SizedBox(height: 12),
+              ],
               // Today's activity
               BrutalCard(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Row(children: [

@@ -106,6 +106,9 @@ class Tenant(TenantMixin, TimeStampedModel):
     # Set from the platform panel (Tenants → Import fields). Missing keys fall
     # back to LEAD_FORM_DEFAULTS, so an empty dict is the old form.
     lead_form_settings = models.JSONField(default=dict, blank=True)
+    # Dashboard choices made by the workspace admin, e.g.
+    # {"conversion_display": "both" | "value" | "percent"} (see dashboard()).
+    dashboard_settings = models.JSONField(default=dict, blank=True)
 
     # Whether agent and read-only users may sign in on the WEB app. They get a
     # deliberately narrow workspace there (own dashboard, own leads, own
@@ -173,6 +176,15 @@ class Tenant(TenantMixin, TimeStampedModel):
             "Cap on ACTIVE (not deleted) leads for this tenant only. Leave blank "
             "to use the plan's limit. Set it to give one customer more (or less) "
             "room without changing the plan for everyone on it."
+        ),
+    )
+    ai_minutes_override = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="AI call summary minutes / month (override)",
+        help_text=(
+            "Monthly AI minutes for this tenant only. Leave blank to use the plan's. "
+            "Set it to sell extra minutes without changing the plan. Resets on the 1st."
         ),
     )
     whatsapp_media_storage_gb = models.PositiveIntegerField(
@@ -345,6 +357,21 @@ class Tenant(TenantMixin, TimeStampedModel):
         "budget": {"show": True, "label": "Budget (₹)"},
         "deal_value": {"show": True, "label": "Deal Value (₹)"},
     }
+
+    DASHBOARD_DEFAULTS = {"conversion_display": "both", "year_start_month": 4}
+    CONVERSION_DISPLAYS = ("both", "value", "percent")
+
+    def dashboard(self) -> dict:
+        """Dashboard choices with defaults: conversion as ₹ / % / both; the year
+        targets count from (4 = April, the financial year; 1 = January)."""
+        saved = self.dashboard_settings or {}
+        display = saved.get("conversion_display")
+        year_start = saved.get("year_start_month")
+        return {
+            "conversion_display": display if display in self.CONVERSION_DISPLAYS
+            else self.DASHBOARD_DEFAULTS["conversion_display"],
+            "year_start_month": year_start if year_start in (1, 4) else self.DASHBOARD_DEFAULTS["year_start_month"],
+        }
 
     def lead_form(self) -> dict:
         """The lead form's standard money fields: {key: {"show", "label"}}."""

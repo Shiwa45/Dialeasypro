@@ -85,6 +85,14 @@ class Plan(TimeStampedModel, SortableModel):
     whatsapp_templates_limit = models.PositiveIntegerField(
         default=5, help_text="Max saved WhatsApp message templates."
     )
+    ai_minutes_per_month = models.PositiveIntegerField(
+        null=True, blank=True,
+        verbose_name="AI call summary minutes / month",
+        help_text=(
+            "Minutes of recorded calls the AI may transcribe and summarise each calendar month. "
+            "Blank = unlimited. 0 = none. A call that fails to transcribe uses nothing."
+        ),
+    )
     data_retention_days = models.PositiveIntegerField(
         default=180, help_text="Days to retain lead/call data before archiving."
     )

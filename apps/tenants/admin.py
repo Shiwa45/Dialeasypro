@@ -67,6 +67,7 @@ class TenantAdmin(ModelAdmin):
         "total_leads",
         "total_calls_today",
         "whatsapp_media_used",
+        "ai_minutes_used",
     ]
 
     def get_readonly_fields(self, request, obj=None):
@@ -94,8 +95,8 @@ class TenantAdmin(ModelAdmin):
     inlines = [DomainInline]
     actions = [
         "suspend_tenants", "activate_tenants", "reset_trial", "sync_subscriptions", "send_welcome_emails",
-        "grant_hrms", "grant_erp_sales", "grant_recruitment", "grant_ai_suite",
-        "revoke_hrms", "revoke_erp_sales", "revoke_recruitment", "revoke_ai_suite",
+        "grant_hrms", "grant_erp_sales", "grant_recruitment", "grant_ai_suite", "grant_outreach",
+        "revoke_hrms", "revoke_erp_sales", "revoke_recruitment", "revoke_ai_suite", "revoke_outreach",
     ]
 
     def get_urls(self):
@@ -423,6 +424,8 @@ class TenantAdmin(ModelAdmin):
                     "plan",
                     "max_agents_override",
                     "max_leads_override",
+                    "ai_minutes_override",
+                    "ai_minutes_used",
                     "whatsapp_media_storage_gb",
                     "whatsapp_media_used",
                     "subscription_status",
@@ -552,6 +555,25 @@ class TenantAdmin(ModelAdmin):
         return format_html('<span>{}</span>', limit)
 
     @display(description="WhatsApp media used")
+    def ai_minutes_used(self, obj):
+        """This month's AI minutes against the allowance, read from the tenant's schema."""
+        if obj is None or not obj.pk or obj.schema_name == "public":
+            return "—"
+        try:
+            from django_tenants.utils import schema_context
+
+            from apps.ai import minutes
+
+            with schema_context(obj.schema_name):
+                st = minutes.state(obj)
+        except Exception:  # noqa: BLE001 — a display helper must not break the page
+            return "—"
+        if st["allowance"] is None:
+            return f"{st['used']} min this month (unlimited)"
+        return f"{st['used']} of {st['allowance']} min this month"
+
+    ai_minutes_used.short_description = "AI minutes used"
+
     def whatsapp_media_used(self, obj):
         """Saved WhatsApp media against the add-on's GB, read from the tenant's schema."""
         if obj is None or not obj.pk or obj.schema_name == "public":
@@ -656,6 +678,14 @@ class TenantAdmin(ModelAdmin):
     @action(description="Add-on: switch on AI Suite")
     def grant_ai_suite(self, request, queryset):
         self._grant(request, queryset, "ai_suite")
+
+    @action(description="Add-on: switch on Outreach (Inbox, Communications, Bulk Campaigns, Workflows)")
+    def grant_outreach(self, request, queryset):
+        self._grant(request, queryset, "outreach")
+
+    @action(description="Add-on: remove Outreach")
+    def revoke_outreach(self, request, queryset):
+        self._revoke(request, queryset, "outreach")
 
     @action(description="Add-on: remove HRMS")
     def revoke_hrms(self, request, queryset):

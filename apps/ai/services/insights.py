@@ -31,6 +31,9 @@ from apps.ai.services.gemini import (
 
 logger = logging.getLogger(__name__)
 
+# At most this many key points / objections are kept.
+MAX_LIST_ITEMS = 3
+
 SYSTEM_PROMPT_TEMPLATE = """\
 You are a sales-call analyst for an Indian telecalling CRM. You read a \
 transcript of one call between an agent and a lead and return a structured \
@@ -41,6 +44,7 @@ machine-generated and will contain speech-recognition errors, dropped words, \
 and unreliable speaker attribution — read past them rather than quoting them.
 
 Rules:
+- Be brief. Managers read these between calls. `summary` is one or two short sentences (at most 40 words); a call under two minutes gets one sentence. `key_points` and `objections` have at most three items each, a few words per item. `next_action` is one sentence. `coaching_notes` is at most two short sentences. Never repeat the same fact in two fields.
 - `sentiment` describes the *lead's* disposition towards the offer. An agent \
 who is upbeat while the lead stonewalls is a negative call.
 - `key_points` are facts that would change how the next call goes: budget, \
@@ -75,14 +79,14 @@ SYSTEM_PROMPT = system_prompt()
 class InsightSchema(BaseModel):
     """The shape Gemini must return. Mirrors ai.CallInsight."""
 
-    summary: str = Field(description="Two or three sentences on what was discussed and agreed.")
+    summary: str = Field(description="One or two short sentences (max 40 words) on what was discussed and agreed.")
     sentiment: str = Field(description="Exactly one of: positive, neutral, negative.")
     sentiment_score: float = Field(description="-1.0 for hostile, 0.0 for neutral, 1.0 for enthusiastic.")
-    key_points: list[str] = Field(description="Facts worth carrying into the next call.")
-    objections: list[str] = Field(description="The lead's stated reasons for not buying.")
+    key_points: list[str] = Field(description="At most three short facts worth carrying into the next call.")
+    objections: list[str] = Field(description="At most three of the lead's stated reasons for not buying.")
     next_action: str = Field(description="One concrete instruction for the agent, imperative mood.")
     suggested_disposition: str = Field(description="Exactly one slug from the allowed list, or empty string.")
-    coaching_notes: str = Field(description="Candid feedback addressed to the agent.")
+    coaching_notes: str = Field(description="At most two short sentences of candid feedback addressed to the agent.")
 
 
 class InsightError(GeminiError):
@@ -241,8 +245,9 @@ def _clean(parsed: "InsightSchema", disposition_slugs: list[str], model: str,
         "summary": (parsed.summary or "").strip(),
         "sentiment": sentiment,
         "sentiment_score": max(-1.0, min(1.0, score)),
-        "key_points": [str(p).strip() for p in parsed.key_points if str(p).strip()],
-        "objections": [str(o).strip() for o in parsed.objections if str(o).strip()],
+        # Kept short whatever the model sent (see the prompt's "Be brief").
+        "key_points": [str(p).strip() for p in parsed.key_points if str(p).strip()][:MAX_LIST_ITEMS],
+        "objections": [str(o).strip() for o in parsed.objections if str(o).strip()][:MAX_LIST_ITEMS],
         "next_action": (parsed.next_action or "").strip(),
         "suggested_disposition": disposition,
         "coaching_notes": (parsed.coaching_notes or "").strip(),

@@ -70,7 +70,7 @@ class _DialerScreenState extends ConsumerState<DialerScreen> {
         );
         if (confirmed == true && context.mounted) {
           ref.read(dialerProvider.notifier).stop();
-          context.pop();
+          leaveDialer(context);
         }
       },
       child: Scaffold(
@@ -86,6 +86,16 @@ class _DialerScreenState extends ConsumerState<DialerScreen> {
         ),
       ),
     );
+  }
+}
+
+/// Close the dialer: back to the page it was opened from, or — when it is
+/// the only page left — to Auto Dial, never out of the app.
+void leaveDialer(BuildContext context) {
+  if (context.canPop()) {
+    context.pop();
+  } else {
+    context.go('/auto-dial');
   }
 }
 
@@ -120,7 +130,7 @@ class _TopBar extends ConsumerWidget {
                             )) == true;
             if (canStop && context.mounted) {
               ref.read(dialerProvider.notifier).stop();
-              context.pop();
+              leaveDialer(context);
             }
           },
         ),
@@ -1133,7 +1143,7 @@ class _CompletedView extends ConsumerWidget {
           isFullWidth: true,
           onPressed: () {
             ref.read(dialerProvider.notifier).stop();
-            context.pop();
+            leaveDialer(context);
           },
         ),
       ]),

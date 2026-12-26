@@ -312,6 +312,11 @@ class LeadListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         agent = self.request.user
 
+        # An agent's new lead is theirs: they can't hand it to someone else
+        # by naming an owner (assigning is a manager's job).
+        if agent.role == AgentRole.AGENT:
+            serializer.validated_data["assigned_to"] = agent
+
         # No owner named: a manager or admin adding a lead to a campaign that
         # shares its leads hands it to the next member; otherwise the person
         # adding it keeps it.
@@ -558,6 +563,59 @@ class LeadBulkDeleteView(APIView):
             request=request,
         )
         return Response({"deleted": deleted}, status=status.HTTP_200_OK)
+
+
+class LeadSourceCountsView(APIView):
+    """
+    GET /api/v1/leads/sources/
+
+    The sources the caller's leads came from, with how many each — for the
+    app's source filter, so an agent sees only sources they actually have.
+    """
+
+    permission_classes = [IsAuthenticatedAgent]
+
+    def get(self, request):
+        from django.db.models import Count
+
+        from apps.core.constants import LeadSource
+
+        labels = dict(LeadSource.CHOICES)
+        rows = (
+            leads_visible_to(request.user).filter(is_deleted=False)
+            .order_by().values("source").annotate(n=Count("pk", distinct=True))
+        )
+        result = sorted(
+            ({"value": r["source"], "label": labels.get(r["source"], r["source"] or "Unknown"), "count": r["n"]}
+             for r in rows if r["source"]),
+            key=lambda r: -r["count"],
+        )
+        return Response(result)
+
+
+class LeadMatchingIdsView(LeadListCreateView):
+    """
+    GET /api/v1/leads/ids/?<the list's filters>
+
+    The ids of EVERY lead matching the list's filters, not just one page — so
+    "select all N matching leads" can delete them in chunks with a progress
+    bar. Managers and admins; at most MAX ids.
+    """
+
+    permission_classes = [IsManagerOrAdmin]
+    MAX = 100_000
+
+    def get(self, request, *args, **kwargs):
+        qs = self.get_queryset().filter(is_deleted=False)
+        ids = list(qs.order_by().values_list("pk", flat=True).distinct()[: self.MAX + 1])
+        return Response({
+            "ids": ids[: self.MAX],
+            "count": min(len(ids), self.MAX),
+            "truncated": len(ids) > self.MAX,
+        })
+
+    def post(self, request, *args, **kwargs):  # the parent's create is not offered here
+        return Response(status=status.HTTP_405_METHOD_NOT_ALLOWED)
 
 
 class LeadUnassignByAgentView(APIView):
@@ -1364,6 +1422,8 @@ class LeadDashboardStatsView(APIView):
         lost = status_counts.get(LeadStatus.LOST, 0)
         conversion = round((won / (won + lost) * 100) if (won + lost) > 0 else 0, 1)
 
+        won_value = base_qs.filter(status=LeadStatus.WON).aggregate(total=Sum("deal_value"))["total"] or 0
+
         # Deal value
         pipeline_value = base_qs.filter(
             status__in=[LeadStatus.INTERESTED, LeadStatus.FOLLOW_UP, LeadStatus.NEGOTIATION]
@@ -1386,6 +1446,9 @@ class LeadDashboardStatsView(APIView):
                 "won": won,
                 "lost": lost,
                 "conversion_rate": conversion,
+                # ₹ of the leads won (their Deal value), shown with or instead
+                # of the rate per the workspace's dashboard setting.
+                "won_value": float(won_value),
                 "pipeline_value": float(pipeline_value),
             },
             "by_status": status_counts,
@@ -1765,6 +1828,37 @@ class LeadBatchDetailView(generics.RetrieveUpdateDestroyAPIView):
 
         return LeadBatch.objects.select_related("created_by", "import_job")
 
+    def destroy(self, request, *args, **kwargs):
+        """
+        DELETE …/batches/{id}/                    the batch only; its leads stay
+        DELETE …/batches/{id}/?delete_leads=1     the batch AND its leads (soft
+            delete, as everywhere: gone from the CRM, the app and every queue)
+        """
+        instance = self.get_object()
+        if str(request.query_params.get("delete_leads", "")).lower() not in ("1", "true", "yes"):
+            self.perform_destroy(instance)
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        label = str(instance)
+        leads = Lead.objects.filter(batch=instance, is_deleted=False)
+        deleted = leads.update(
+            is_deleted=True, batch=None,
+            locked_by=None, locked_at=None, lock_expires_at=None, locked_queue=None,
+        )
+        instance.leads.update(batch=None)  # already-deleted ones too
+        instance.delete()
+        AuditLog.log(
+            action=AuditAction.BULK_ACTION,
+            actor_type="agent",
+            actor_id=request.user.pk,
+            actor_email=request.user.email,
+            entity_type="LeadBatch",
+            entity_repr=label,
+            description=f"Deleted batch {label} with its {deleted} lead(s)",
+            request=request,
+        )
+        return Response({"deleted_batch": True, "leads_deleted": deleted}, status=status.HTTP_200_OK)
+
     def perform_destroy(self, instance):
         instance.leads.update(batch=None)
         instance.delete()
@@ -1900,7 +1994,12 @@ class LeadBatchDistributeView(APIView):
         result = dist.distribute(
             lead_ids, agents,
             method=d["method"],
+            # "Max leads per agent" on this screen = at most N each from this
+            # assignment, not a ceiling on what they already hold (an agent
+            # with 80 open leads and a cap of 100 got only 20, and one with
+            # 100+ got none — read as "the cap doesn't work").
             max_per_agent=d.get("max_per_agent"),
+            cap_includes_existing=False,
             actor=request.user,
         )
 

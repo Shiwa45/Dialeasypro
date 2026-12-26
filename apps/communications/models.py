@@ -966,3 +966,35 @@ class SMSLog(TimeStampedModel):
 
     def __str__(self):
         return f"SMS to {self.phone_number}: {self.message[:40]} [{self.status}]"
+
+
+class WhatsAppBlockedNumber(TimeStampedModel):
+    """
+    A customer number the team has blocked on WhatsApp.
+
+    While blocked, nothing from the number reaches the CRM (no message, no
+    lead, no notification) and nothing is sent to it. On Meta Cloud API
+    numbers WhatsApp itself is also asked to block it, so the customer cannot
+    message that business number at all; Meta only allows that within 24
+    hours of the customer's last message, so `meta_result` records, per
+    number, whether it took. The CRM block holds either way.
+    """
+
+    phone = models.CharField(max_length=20, unique=True, help_text="Normalised, as leads store it.")
+    wa_id = models.CharField(max_length=32, blank=True, default="", help_text="Digits, as WhatsApp sends them.")
+    name = models.CharField(max_length=200, blank=True, default="")
+    reason = models.CharField(max_length=200, blank=True, default="")
+    blocked_by = models.ForeignKey(
+        "authentication.Agent", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="+",
+    )
+    meta_result = models.JSONField(default=dict, blank=True,
+                                   help_text="{account_id: 'blocked' | error text} per Meta number.")
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "Blocked WhatsApp number"
+        verbose_name_plural = "Blocked WhatsApp numbers"
+
+    def __str__(self):
+        return self.phone

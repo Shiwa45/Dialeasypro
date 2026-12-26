@@ -59,12 +59,14 @@ def _msg(lead, direction="inbound", text="Hi", minutes_ago=0, seen=False, accoun
 
 def _get(view, user, query="", **kwargs):
     request = APIRequestFactory().get(f"/x/{query}")
+    request.has_feature = lambda key: True  # Outreach on
     force_authenticate(request, user=user)
     return view.as_view()(request, **kwargs)
 
 
 def _post(view, user, **kwargs):
     request = APIRequestFactory().post("/x/", {}, format="json")
+    request.has_feature = lambda key: True
     force_authenticate(request, user=user)
     return view.as_view()(request, **kwargs)
 

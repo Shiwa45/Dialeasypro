@@ -191,6 +191,7 @@ def _preview(user, filters):
         "/api/v1/comms/campaigns/preview-audience/",
         {"audience_filters": filters}, format="json",
     )
+    request.has_feature = lambda key: True
     force_authenticate(request, user=user)
     response = CampaignAudiencePreviewView.as_view()(request)
     response.render()
@@ -228,6 +229,7 @@ def test_a_malformed_filter_is_refused_rather_than_counted_as_everything(admin):
         "/api/v1/comms/campaigns/preview-audience/",
         {"audience_filters": "status=new"}, format="json",
     )
+    request.has_feature = lambda key: True
     force_authenticate(request, user=admin)
     response = CampaignAudiencePreviewView.as_view()(request)
     response.render()

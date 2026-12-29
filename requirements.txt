@@ -50,6 +50,9 @@ pandas==2.2.3
 # --------------- Admin UI Theme (Unfold) --------------------
 django-unfold==0.44.0
 
+# --------------- Invoice / quotation PDFs (super admin billing) ---------
+xhtml2pdf==0.2.29
+
 # --------------- Payments (Razorpay India) ------------------
 razorpay==1.4.2
 

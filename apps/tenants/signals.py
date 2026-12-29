@@ -46,7 +46,7 @@ def tenant_post_schema_sync(sender, tenant, **kwargs):
     from django.conf import settings as django_settings
 
     steps = (
-        ("trial", lambda: tenant.set_trial(days=getattr(django_settings, "DEFAULT_TRIAL_DAYS", 14))),
+        ("trial", lambda: _start_trial_unless_active(tenant, getattr(django_settings, "DEFAULT_TRIAL_DAYS", 14))),
         ("domains", lambda: _register_tenant_domains(tenant)),
         ("admin", lambda: _create_default_tenant_admin(tenant)),
         ("subscription", lambda: _create_default_subscription(tenant)),
@@ -61,6 +61,17 @@ def tenant_post_schema_sync(sender, tenant, **kwargs):
                 f"[Tenant Signal] post_schema_sync step '{name}' failed for {tenant.schema_name}: {exc}",
                 exc_info=True,
             )
+
+
+def _start_trial_unless_active(tenant: Tenant, days: int):
+    """
+    A new workspace starts on a trial — unless the super admin created it as
+    Active (a paying client), which the trial step used to overwrite.
+    """
+    from apps.core.constants import SubscriptionStatus
+
+    if tenant.subscription_status in ("", SubscriptionStatus.TRIAL):
+        tenant.set_trial(days=days)
 
 
 def _create_default_tenant_admin(tenant: Tenant):
@@ -131,9 +142,16 @@ def _create_default_subscription(tenant: Tenant):
         from apps.plans.models import Plan, Subscription
         from apps.core.constants import PlanSlug, SubscriptionStatus
 
-        starter_plan = Plan.objects.filter(
+        # The plan picked when the workspace was created (super admin form);
+        # Starter only when none was picked (self sign-up). This used to be
+        # Starter always, so a workspace created on Growth landed on Starter
+        # and had to be "synced" by hand.
+        starter_plan = tenant.plan if tenant.plan_id else Plan.objects.filter(
             slug=PlanSlug.STARTER, is_active=True
         ).first()
+        status = (tenant.subscription_status
+                  if tenant.subscription_status in SubscriptionStatus.ACTIVE_STATUSES
+                  else SubscriptionStatus.TRIAL)
 
         if not starter_plan:
             logger.error(
@@ -146,15 +164,15 @@ def _create_default_subscription(tenant: Tenant):
             tenant=tenant,
             defaults={
                 "plan": starter_plan,
-                "status": SubscriptionStatus.TRIAL,
-                "trial_end": tenant.trial_ends_at,
+                "status": status,
+                "trial_end": tenant.trial_ends_at if status == SubscriptionStatus.TRIAL else None,
             },
         )
 
         if not created:
             # Subscription already existed — make sure it's pointing to the right plan
             if subscription.status not in SubscriptionStatus.ACTIVE_STATUSES:
-                subscription.status = SubscriptionStatus.TRIAL
+                subscription.status = status
                 subscription.plan = starter_plan
                 subscription.save(update_fields=["status", "plan"])
                 logger.info(
@@ -247,14 +265,19 @@ def _queue_welcome_email(tenant: Tenant):
                 f"welcome email — admin may not have been created."
             )
 
-        send_tenant_welcome_email.apply_async(
+        from django.db import transaction
+
+        # After the commit: queued inside the creating transaction (the super
+        # admin's save), the task could run before the tenant row existed and
+        # fail — so the email had to be sent again by hand.
+        transaction.on_commit(lambda: send_tenant_welcome_email.apply_async(
             kwargs={
                 "tenant_id": tenant.pk,
                 "temp_password": temp_password,
             },
-            countdown=5,  # Small delay to ensure DB commit
+            countdown=5,
             queue="notifications",
-        )
+        ))
 
         logger.info(
             f"[Tenant Signal] Queued welcome email for {tenant.schema_name} "

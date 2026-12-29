@@ -69,6 +69,7 @@ SHARED_APPS = [
     "apps.tenants",
     "apps.plans",
     "apps.superadmin",
+    "apps.billing",
 ]
 
 TENANT_APPS = [
@@ -833,6 +834,26 @@ UNFOLD = {
                     {
                         "title": "Invoices",
                         "icon": "receipt_long",
+                        "link": reverse_lazy("admin:billing_invoice_changelist"),
+                    },
+                    {
+                        "title": "Quotations",
+                        "icon": "request_quote",
+                        "link": reverse_lazy("admin:billing_quotation_changelist"),
+                    },
+                    {
+                        "title": "Catalogue (plans & add-ons)",
+                        "icon": "inventory_2",
+                        "link": reverse_lazy("admin:billing_catalogitem_changelist"),
+                    },
+                    {
+                        "title": "Billing settings",
+                        "icon": "tune",
+                        "link": reverse_lazy("admin:billing_billingprofile_changelist"),
+                    },
+                    {
+                        "title": "Razorpay invoices (old)",
+                        "icon": "history",
                         "link": reverse_lazy("admin:plans_invoice_changelist"),
                     },
                 ],

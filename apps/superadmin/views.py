@@ -10,42 +10,17 @@ logger = logging.getLogger(__name__)
 
 def superadmin_dashboard_callback(request, context):
     """
-    Callback for Unfold admin dashboard widgets.
-    Registered in settings.py: UNFOLD['DASHBOARD_CALLBACK']
-    Injects stats into the admin index page context.
+    Unfold's dashboard hook (UNFOLD['DASHBOARD_CALLBACK']): everything the
+    home page shows — see apps/superadmin/dashboard.py and
+    templates/admin/index.html.
     """
+    from apps.superadmin.dashboard import build
+
     try:
-        from apps.tenants.models import Tenant
-        from apps.plans.models import Subscription
-        from apps.core.constants import SubscriptionStatus
-        from django.db.models import Q
-
-        now = timezone.now()
-        context["stats"] = {
-            "total_tenants": Tenant.objects.exclude(schema_name="public").count(),
-            "active_tenants": Tenant.objects.filter(
-                subscription_status__in=SubscriptionStatus.ACTIVE_STATUSES,
-                is_active=True,
-            ).exclude(schema_name="public").count(),
-            # Only trials still running: a suspended or switched-off
-            # tenant used to count as both "trial" and nothing else.
-            "trial_tenants": Tenant.objects.filter(
-                subscription_status=SubscriptionStatus.TRIAL, is_active=True,
-            ).exclude(schema_name="public").count(),
-            # Everyone who can't use the platform: switched off, or in any
-            # status that isn't usable (suspended, cancelled, past due...).
-            "suspended_tenants": Tenant.objects.exclude(schema_name="public").filter(
-                Q(is_active=False) | ~Q(subscription_status__in=SubscriptionStatus.ACTIVE_STATUSES)
-            ).count(),
-            "new_this_month": Tenant.objects.filter(
-                created_at__year=now.year,
-                created_at__month=now.month,
-            ).exclude(schema_name="public").count(),
-        }
-    except Exception as exc:
-        logger.warning(f"[SuperAdmin Dashboard] Stats error: {exc}")
-        context["stats"] = {}
-
+        context["dash"] = build(request)
+    except Exception as exc:  # noqa: BLE001 — never a blank admin home page
+        logger.warning(f"[SuperAdmin Dashboard] {exc}", exc_info=True)
+        context["dash"] = None
     return context
 
 

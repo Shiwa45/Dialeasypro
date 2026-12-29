@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>{{ document.title|title }} {{ document.number }}</title>
+  <style>
+    * { box-sizing: border-box; }
+    @page { size: A4; margin: 12mm; }
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      color: #111827;
+      margin: 0;
+      padding: {% if for_pdf %}0{% else %}20px{% endif %};
+      font-size: 11.5px;
+      line-height: 1.45;
+      background: {% if for_pdf %}#ffffff{% else %}#f3f4f6{% endif %};
+    }
+    .sheet {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #ffffff;
+      padding: {% if for_pdf %}0{% else %}34px 38px 28px{% endif %};
+      {% if not for_pdf %}min-height: 980px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);{% endif %}
+    }
+    .top-header { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    .top-header td { vertical-align: top; padding: 0; }
+    .logo-wrap img { max-height: 54px; max-width: 210px; }
+    .logo-e { color: #e11d24; font-size: 34px; font-weight: 900; }
+    .logo-rest { color: #111827; font-size: 27px; font-weight: 800; letter-spacing: -0.4px; }
+    .logo-tag { font-size: 7.5px; font-weight: 700; letter-spacing: 0.2px; padding-left: 46px; }
+    .company-top-right { text-align: right; font-size: 10.5px; line-height: 1.42; color: #1f2937; }
+    .invoice-heading {
+      text-align: center; font-size: 15px; font-weight: 700; letter-spacing: 0.03em;
+      margin: 10px 0 14px; color: #111827;
+    }
+    .meta-block { margin-bottom: 14px; font-size: 11.5px; line-height: 1.65; }
+    .party-table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+    .party-table td {
+      width: 50%; border: 1px solid #222222; padding: 8px 10px 10px;
+      vertical-align: top; font-size: 11px; line-height: 1.45;
+    }
+    .party-label { font-weight: 700; margin-bottom: 5px; }
+    .party-name { font-weight: 700; margin-bottom: 7px; text-transform: uppercase; }
+    .party-addr { margin-bottom: 9px; }
+    .party-kv { font-weight: 700; line-height: 1.55; }
+    .party-kv span { font-weight: 600; }
+    .items-table { width: 100%; border-collapse: collapse; margin-bottom: 18px; font-size: 11.5px; }
+    .items-table th, .items-table td {
+      border: 1px solid #222222; padding: 7px 8px; text-align: center; vertical-align: middle;
+    }
+    .items-table th { font-weight: 700; background: #ffffff; color: #111827; }
+    .items-table td.desc { text-align: left; }
+    .items-table td.num { text-align: right; }
+    .items-table .sub { color: #4b5563; font-size: 10px; }
+    .section-block { margin-bottom: 16px; font-size: 11.5px; line-height: 1.8; }
+    .section-title { font-weight: 700; margin-bottom: 2px; }
+    .declaration-text { line-height: 1.45; margin-top: 4px; }
+    .words { margin: -8px 0 16px; font-size: 11px; }
+    .footer-note { padding-top: 32px; text-align: center; color: #737373; font-size: 10.5px; }
+    .stamp { color: #15803d; font-weight: 700; }
+    {% if for_pdf %}
+    .section-block { line-height: 1.5; margin-bottom: 12px; }
+    .party-table td, .items-table th, .items-table td { padding: 6px 8px; }
+    .footer-note { padding-top: 14px; }
+    {% endif %}
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .sheet { box-shadow: none; padding: 12px 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <table class="top-header">
+      <tr>
+        <td class="logo-wrap">
+          {% if company.logo_url %}
+            <img src="{{ company.logo_url }}" alt="{{ company.name }}" />
+          {% else %}
+            <div><span class="logo-e">E</span><span class="logo-rest">asyian</span></div>
+            <div class="logo-tag">Unlock the Digital Frontier</div>
+          {% endif %}
+        </td>
+        <td class="company-top-right">
+          {% if company.address_line1 %}<div>{{ company.address_line1 }},</div>{% endif %}
+          {% if company.address_line2 %}<div>{{ company.address_line2 }},</div>{% endif %}
+          {% if company.city_state_pin %}<div>{{ company.city_state_pin }}</div>{% endif %}
+          <div>GSTIN: {{ company.gstin|default:"—" }}</div>
+          {% if company.phone %}<div>{{ company.phone }}</div>{% endif %}
+        </td>
+      </tr>
+    </table>
+
+    <div class="invoice-heading">{{ document.title }}</div>
+
+    <div class="meta-block">
+      <div><strong>{{ document.number_label }}:</strong> {{ document.number }}</div>
+      <div><strong>Issue Date:</strong> {{ document.issue_date }}</div>
+      {% if document.due_date %}<div><strong>{{ document.due_label }}:</strong> {{ document.due_date }}</div>{% endif %}
+      {% if document.period %}<div><strong>Service Period:</strong> {{ document.period }}</div>{% endif %}
+      <div><strong>SAC Code:</strong> {{ document.sac_code|default:"—" }}</div>
+    </div>
+
+    <table class="party-table">
+      <tr>
+        <td>
+          <div class="party-label">From:</div>
+          <div class="party-name">{{ company.legal_name|upper }}</div>
+          <div class="party-addr">{{ company.address|default:"—" }}</div>
+          <div class="party-kv">State Code: <span>{{ company.state_code|default:"—" }}</span></div>
+          <div class="party-kv">GSTIN: <span>{{ company.gstin|default:"—" }}</span></div>
+        </td>
+        <td>
+          <div class="party-label">To:</div>
+          <div class="party-name">{{ customer.name|upper }}</div>
+          <div class="party-addr">{{ customer.address|default:"—" }}</div>
+          <div class="party-kv">State Code: <span>{{ customer.state_code|default:"—" }}</span></div>
+          <div class="party-kv">GSTIN: <span>{{ customer.gstin|default:"Unregistered" }}</span></div>
+        </td>
+      </tr>
+    </table>
+
+    <table class="items-table">
+      <thead>
+        <tr>
+          <th style="width: 34%;">Description</th>
+          <th style="width: 17%;">Unit Price</th>
+          <th style="width: 13%;">Qty</th>
+          <th style="width: 16%;">Unit</th>
+          <th style="width: 20%;">Taxable Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td class="desc">{{ item.description }}{% if item.discount_label %}<div class="sub">{{ item.discount_label }}</div>{% endif %}</td>
+          <td class="num">{{ item.unit_price }}</td>
+          <td class="num">{{ item.quantity_clean }}</td>
+          <td>{{ item.unit }}</td>
+          <td class="num">{{ item.taxable_amount }}</td>
+        </tr>
+        {% endfor %}
+        {% if totals.has_discount %}
+        <tr>
+          <td colspan="3"></td>
+          <td>Sub Total</td>
+          <td class="num">{{ totals.after_line_discounts }}</td>
+        </tr>
+        <tr>
+          <td colspan="3">{{ totals.discount_label }}</td>
+          <td>Discount</td>
+          <td class="num">- {{ totals.discount_amount }}</td>
+        </tr>
+        <tr>
+          <td colspan="3"></td>
+          <td>Taxable Value</td>
+          <td class="num">{{ totals.taxable_amount }}</td>
+        </tr>
+        {% endif %}
+        <tr>
+          <td colspan="3">CGST</td>
+          <td>{{ totals.cgst_rate_pct }}</td>
+          <td class="num">{% if not document.is_igst %}{{ totals.cgst_amount }}{% endif %}</td>
+        </tr>
+        <tr>
+          <td colspan="3">SGST</td>
+          <td>{{ totals.sgst_rate_pct }}</td>
+          <td class="num">{% if not document.is_igst %}{{ totals.sgst_amount }}{% endif %}</td>
+        </tr>
+        <tr>
+          <td colspan="3">IGST</td>
+          <td>{{ totals.igst_rate_pct }}</td>
+          <td class="num">{% if document.is_igst %}{{ totals.igst_amount }}{% endif %}</td>
+        </tr>
+        <tr>
+          <td colspan="3"></td>
+          <td><strong>{% if document.is_quotation %}Total{% else %}Total Payable{% endif %}</strong></td>
+          <td class="num"><strong>{{ totals.total_amount }}</strong></td>
+        </tr>
+        {% if totals.has_payments %}
+        {% for p in payments %}
+        <tr>
+          <td colspan="3" class="desc">Received {{ p.paid_on }} · {{ p.mode }}{% if p.reference %} · {{ p.reference }}{% endif %}</td>
+          <td>Amount Paid</td>
+          <td class="num">- {{ p.amount }}</td>
+        </tr>
+        {% endfor %}
+        <tr>
+          <td colspan="3"></td>
+          <td><strong>Balance Due</strong></td>
+          <td class="num"><strong>{% if totals.balance_is_zero %}<span class="stamp">PAID</span>{% else %}{{ totals.balance_due }}{% endif %}</strong></td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+
+    <div class="words"><strong>Amount in words:</strong> {{ totals.total_in_words }}</div>
+
+    {% if document.notes %}
+    <div class="section-block">
+      <div class="section-title">Notes:</div>
+      <div class="declaration-text">{{ document.notes|linebreaksbr }}</div>
+    </div>
+    {% endif %}
+
+    {% if not document.is_quotation or bank.account_number %}
+    <div class="section-block">
+      <div class="section-title">Account Details:</div>
+      <div><strong>Beneficiary:</strong> {{ bank.beneficiary|default:company.legal_name }}</div>
+      {% if bank.bank_name %}<div><strong>Bank:</strong> {{ bank.bank_name }}{% if bank.branch %}, {{ bank.branch }}{% endif %}</div>{% endif %}
+      <div><strong>Account:</strong> {{ bank.account_number|default:"—" }}</div>
+      <div><strong>IFSC Code:</strong> {{ bank.ifsc|default:"—" }}</div>
+      {% if bank.upi_id %}<div><strong>UPI:</strong> {{ bank.upi_id }}</div>{% endif %}
+    </div>
+    {% endif %}
+
+    <div class="section-block">
+      <div class="section-title">{% if document.is_quotation %}Terms:{% else %}Declaration:{% endif %}</div>
+      <div class="declaration-text">{{ document.terms|linebreaksbr }}</div>
+    </div>
+
+    <div class="footer-note">{{ company.footer_note }}</div>
+  </div>
+</body>
+</html>

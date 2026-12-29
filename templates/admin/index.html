@@ -1,0 +1,279 @@
+{% extends 'admin/base.html' %}
+{% load i18n unfold %}
+
+{% block breadcrumbs %}{% endblock %}
+{% block title %}Dashboard | {{ site_title|default:_('Django site admin') }}{% endblock %}
+{% block branding %}<h1 id="site-name"><a href="{% url 'admin:index' %}">{{ site_header }}</a></h1>{% endblock %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+  .sa { --line: rgb(var(--color-base-200)); --muted: rgb(var(--color-base-500)); --card: #fff; --soft: rgb(var(--color-base-50));
+        --brand: rgb(var(--color-primary-600)); --brand-soft: rgb(var(--color-primary-50));
+        --ok: #059669; --ok-soft: #ecfdf5; --warn: #d97706; --warn-soft: #fffbeb; --bad: #dc2626; --bad-soft: #fef2f2;
+        display: flex; flex-direction: column; gap: 22px; max-width: 1500px; margin: 0 auto; }
+  html.dark .sa { --line: rgb(var(--color-base-800)); --muted: rgb(var(--color-base-400)); --card: rgb(var(--color-base-900));
+        --soft: rgba(255,255,255,.03); --brand-soft: rgba(var(--color-primary-500), .14);
+        --ok-soft: rgba(5,150,105,.15); --warn-soft: rgba(217,119,6,.15); --bad-soft: rgba(220,38,38,.15); }
+  .sa-hero { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; }
+  .sa-hero h2 { font-size: 24px; font-weight: 700; letter-spacing: -.01em; color: rgb(var(--color-font-important-light)); }
+  html.dark .sa-hero h2 { color: rgb(var(--color-font-important-dark)); }
+  .sa-hero p { color: var(--muted); margin-top: 2px; }
+  .sa-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .sa-btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 8px; font-weight: 600;
+            border: 1px solid var(--line); background: var(--card); font-size: 13px; }
+  .sa-btn:hover { border-color: var(--brand); color: var(--brand); }
+  .sa-btn.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .sa-btn.primary:hover { filter: brightness(1.08); color: #fff; }
+  .sa-btn .material-symbols-outlined { font-size: 18px; }
+  .sa-grid { display: grid; gap: 16px; }
+  .sa-k4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sa-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sa-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sa-wide { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; }
+  .sa-3 { align-items: start; }
+  @media (max-width: 1200px) { .sa-k4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sa-3 { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 800px) { .sa-k4, .sa-2, .sa-3, .sa-wide { grid-template-columns: 1fr; } }
+  .sa-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px;
+             box-shadow: 0 1px 2px rgba(16,24,40,.04); min-width: 0; }
+  .sa-card-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+  .sa-card-h h3 { font-weight: 700; font-size: 15px; color: rgb(var(--color-font-important-light)); }
+  html.dark .sa-card-h h3 { color: rgb(var(--color-font-important-dark)); }
+  .sa-card-h a { font-size: 12.5px; font-weight: 600; color: var(--brand); }
+  .sa-sub { color: var(--muted); font-size: 12.5px; }
+  .sa-kpi { display: flex; gap: 14px; align-items: flex-start; }
+  .sa-ico { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; flex: none;
+            background: var(--brand-soft); color: var(--brand); }
+  .sa-ico.ok { background: var(--ok-soft); color: var(--ok); } .sa-ico.warn { background: var(--warn-soft); color: var(--warn); }
+  .sa-ico.bad { background: var(--bad-soft); color: var(--bad); }
+  .sa-kpi-label { color: var(--muted); font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .sa-kpi-value { font-size: 26px; font-weight: 750; line-height: 1.15; margin-top: 2px; font-variant-numeric: tabular-nums;
+                  color: rgb(var(--color-font-important-light)); }
+  html.dark .sa-kpi-value { color: rgb(var(--color-font-important-dark)); }
+  .sa-kpi-note { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  a.sa-card:hover { border-color: var(--brand); }
+  .sa-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .sa-table th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+                 font-weight: 600; padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
+  .sa-table td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  .sa-table tr:last-child td { border-bottom: 0; }
+  .sa-table a.sa-name { font-weight: 600; } .sa-table a.sa-name:hover { color: var(--brand); }
+  .sa-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; font-size: 11.5px;
+             font-weight: 700; white-space: nowrap; background: var(--soft); }
+  .sa-pill.ok { background: var(--ok-soft); color: var(--ok); } .sa-pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .sa-pill.bad { background: var(--bad-soft); color: var(--bad); } .sa-pill.brand { background: var(--brand-soft); color: var(--brand); }
+  .sa-empty { padding: 26px 0; text-align: center; color: var(--muted); font-size: 13px; }
+  .sa-health { display: flex; flex-direction: column; }
+  .sa-health-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .sa-health-row:last-child { border-bottom: 0; }
+  .sa-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .sa-dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .sa-dot.bad { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+  .sa-health-row .n { font-weight: 600; } .sa-health-row .d { margin-left: auto; color: var(--muted); font-size: 12.5px; text-align: right; }
+  .sa-bar { height: 8px; border-radius: 99px; background: var(--soft); overflow: hidden; margin-top: 6px; }
+  .sa-bar > i { display: block; height: 100%; background: var(--brand); border-radius: 99px; }
+  .sa-mix-row { padding: 8px 0; } .sa-mix-row .top { display: flex; justify-content: space-between; font-size: 13px; }
+  .sa-usage { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .sa-usage div b { display: block; font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; }
+  .sa-status { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; font-weight: 700;
+               font-size: 12.5px; background: var(--ok-soft); color: var(--ok); }
+  .sa-status.warn { background: var(--warn-soft); color: var(--warn); } .sa-status.bad { background: var(--bad-soft); color: var(--bad); }
+  .sa-chart { height: 220px; }
+</style>
+{% endblock %}
+
+{% block content %}
+{% if not dash %}
+  <div class="sa-card">The dashboard could not load. The rest of the admin works — check the server log.</div>
+{% else %}
+{% with t=dash.tenants b=dash.billing u=dash.usage %}
+<div class="sa">
+
+  <div class="sa-hero">
+    <div>
+      <h2>Hello, {{ dash.user }}</h2>
+      <p>{{ dash.today|date:"l, j F Y" }} · DialSathi platform overview</p>
+    </div>
+    <div class="sa-actions">
+      {% if dash.health %}
+        <span class="sa-status {% if dash.health_bad %}bad{% elif dash.health_warn %}warn{% endif %}">
+          <span class="sa-dot {% if dash.health_bad %}bad{% elif dash.health_warn %}warn{% endif %}"></span>
+          {% if dash.health_bad %}{{ dash.health_bad }} system issue{{ dash.health_bad|pluralize }}{% elif dash.health_warn %}{{ dash.health_warn }} to check{% else %}All systems normal{% endif %}
+        </span>
+      {% endif %}
+      <a class="sa-btn primary" href="{{ dash.links.add_tenant }}"><span class="material-symbols-outlined">add_business</span>New tenant</a>
+      <a class="sa-btn" href="{{ dash.links.add_invoice }}"><span class="material-symbols-outlined">receipt_long</span>New invoice</a>
+      <a class="sa-btn" href="{{ dash.links.add_quotation }}"><span class="material-symbols-outlined">request_quote</span>New quotation</a>
+    </div>
+  </div>
+
+  {% if t %}
+  <div class="sa-grid sa-k4">
+    <a class="sa-card sa-kpi" href="{{ dash.links.tenants }}?subscription_status__exact=active">
+      <span class="sa-ico ok"><span class="material-symbols-outlined">verified</span></span>
+      <div><div class="sa-kpi-label">Paying tenants</div><div class="sa-kpi-value">{{ t.paid }}</div>
+        <div class="sa-kpi-note">of {{ t.total }} workspaces</div></div>
+    </a>
+    <a class="sa-card sa-kpi" href="{{ dash.links.tenants }}?subscription_status__exact=trial">
+      <span class="sa-ico"><span class="material-symbols-outlined">hourglass_top</span></span>
+      <div><div class="sa-kpi-label">On trial</div><div class="sa-kpi-value">{{ t.trial }}</div>
+        <div class="sa-kpi-note">{{ t.new_this_month }} new this month · {{ t.new_last_month }} last month</div></div>
+    </a>
+    <a class="sa-card sa-kpi" href="#expiring">
+      <span class="sa-ico warn"><span class="material-symbols-outlined">event_upcoming</span></span>
+      <div><div class="sa-kpi-label">Expiring in 14 days</div><div class="sa-kpi-value">{{ t.expiring_count }}</div>
+        <div class="sa-kpi-note">trials and paid plans up for renewal</div></div>
+    </a>
+    <a class="sa-card sa-kpi" href="{{ dash.links.tenants }}">
+      <span class="sa-ico bad"><span class="material-symbols-outlined">block</span></span>
+      <div><div class="sa-kpi-label">Suspended / expired</div><div class="sa-kpi-value">{{ t.blocked }}</div>
+        <div class="sa-kpi-note">can't use the platform now</div></div>
+    </a>
+  </div>
+  {% endif %}
+
+  {% if b %}
+  <div class="sa-grid sa-k4">
+    <a class="sa-card sa-kpi" href="{{ dash.links.invoices }}">
+      <span class="sa-ico ok"><span class="material-symbols-outlined">payments</span></span>
+      <div><div class="sa-kpi-label">Collected this month</div><div class="sa-kpi-value">{{ b.collected_month }}</div>
+        <div class="sa-kpi-note">{{ b.invoiced_month }} invoiced this month</div></div>
+    </a>
+    <a class="sa-card sa-kpi" href="{{ dash.links.invoices }}?status__exact=sent">
+      <span class="sa-ico"><span class="material-symbols-outlined">account_balance_wallet</span></span>
+      <div><div class="sa-kpi-label">Outstanding</div><div class="sa-kpi-value">{{ b.outstanding }}</div>
+        <div class="sa-kpi-note">{{ b.outstanding_count }} invoice{{ b.outstanding_count|pluralize }} unpaid</div></div>
+    </a>
+    <a class="sa-card sa-kpi" href="#overdue">
+      <span class="sa-ico {% if b.overdue_count %}bad{% else %}ok{% endif %}"><span class="material-symbols-outlined">alarm</span></span>
+      <div><div class="sa-kpi-label">Overdue</div><div class="sa-kpi-value">{{ b.overdue }}</div>
+        <div class="sa-kpi-note">{{ b.overdue_count }} past the due date</div></div>
+    </a>
+    <a class="sa-card sa-kpi" href="{{ dash.links.quotations }}">
+      <span class="sa-ico"><span class="material-symbols-outlined">request_quote</span></span>
+      <div><div class="sa-kpi-label">Open quotations</div><div class="sa-kpi-value">{{ b.quotes_open }}</div>
+        <div class="sa-kpi-note">worth {{ b.quotes_value }}</div></div>
+    </a>
+  </div>
+  {% endif %}
+
+  <div class="sa-grid sa-2">
+    {% if b %}
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>Revenue collected</h3><span class="sa-sub">last 6 months</span></div>
+      <div class="sa-chart">{% component "unfold/components/chart/bar.html" with data=b.revenue_chart height=220 %}{% endcomponent %}</div>
+    </div>
+    {% endif %}
+    {% if t %}
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>New workspaces</h3><span class="sa-sub">last 6 months</span></div>
+      <div class="sa-chart">{% component "unfold/components/chart/bar.html" with data=t.signups_chart height=220 %}{% endcomponent %}</div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="sa-grid sa-wide">
+    {% if t %}
+    <div class="sa-card" id="expiring">
+      <div class="sa-card-h"><h3>About to expire</h3><span class="sa-sub">next 14 days · renew or follow up</span></div>
+      {% if t.expiring %}
+      <table class="sa-table">
+        <thead><tr><th>Workspace</th><th>Plan</th><th>Status</th><th>Ends</th><th></th></tr></thead>
+        <tbody>
+        {% for r in t.expiring %}
+          <tr>
+            <td><a class="sa-name" href="{{ r.url }}">{{ r.name }}</a><div class="sa-sub">{{ r.schema }}</div></td>
+            <td>{{ r.plan }}</td>
+            <td><span class="sa-pill {% if r.status == 'Trial' %}brand{% else %}ok{% endif %}">{{ r.status }}</span></td>
+            <td>{{ r.ends|date:"j M" }} <span class="sa-pill {% if r.days <= 3 %}bad{% else %}warn{% endif %}">{% if r.days == 0 %}today{% else %}{{ r.days }}d{% endif %}</span></td>
+            <td style="text-align:right"><a class="sa-btn" href="{{ r.invoice_url }}" style="padding:4px 10px">Invoice</a></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% else %}<div class="sa-empty">Nothing expires in the next 14 days.</div>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if dash.health %}
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>System health</h3><span class="sa-sub">checked every minute</span></div>
+      <div class="sa-health">
+        {% for c in dash.health %}
+          <div class="sa-health-row"><span class="sa-dot {{ c.level }}"></span><span class="n">{{ c.name }}</span><span class="d">{{ c.detail }}</span></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="sa-grid sa-3">
+    {% if u %}
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>Platform usage</h3><span class="sa-sub">all workspaces · {{ u.as_of }}</span></div>
+      <div class="sa-usage">
+        <div><span class="sa-sub">Active users</span><b>{{ u.agents }}</b></div>
+        <div><span class="sa-sub">Leads</span><b>{{ u.leads }}</b></div>
+        <div><span class="sa-sub">Calls today</span><b>{{ u.calls_today }}</b></div>
+        <div><span class="sa-sub">Calls this month</span><b>{{ u.calls_month }}</b></div>
+      </div>
+      {% if u.broken_schemas %}<div class="sa-sub" style="margin-top:10px;color:var(--warn)">Couldn't read: {{ u.broken_schemas|join:", " }}</div>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if t %}
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>Plans in use</h3><a href="{{ dash.links.subscriptions }}">Subscriptions</a></div>
+      {% for p in t.plan_mix %}
+        <div class="sa-mix-row"><div class="top"><span>{{ p.name }}</span><b>{{ p.n }} <span class="sa-sub">· {{ p.pct }}%</span></b></div>
+          <div class="sa-bar"><i style="width:{{ p.pct }}%"></i></div></div>
+      {% empty %}<div class="sa-empty">No active workspaces yet.</div>{% endfor %}
+    </div>
+
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>Newest workspaces</h3><a href="{{ dash.links.tenants }}">All tenants</a></div>
+      <table class="sa-table"><tbody>
+      {% for r in t.recent %}
+        <tr><td><a class="sa-name" href="{{ r.url }}">{{ r.name }}</a><div class="sa-sub">{{ r.plan }} · {{ r.status }}</div></td>
+            <td style="text-align:right" class="sa-sub">{{ r.created|date:"j M" }}</td></tr>
+      {% empty %}<tr><td class="sa-empty">No workspaces yet.</td></tr>{% endfor %}
+      </tbody></table>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="sa-grid sa-2">
+    {% if b %}
+    <div class="sa-card" id="overdue">
+      <div class="sa-card-h"><h3>Overdue invoices</h3><a href="{{ dash.links.invoices }}">All invoices</a></div>
+      {% if b.overdue_rows %}
+      <table class="sa-table">
+        <thead><tr><th>Invoice</th><th>Customer</th><th>Balance</th><th>Late</th></tr></thead>
+        <tbody>{% for r in b.overdue_rows %}
+          <tr><td><a class="sa-name" href="{{ r.url }}">{{ r.number }}</a></td><td>{{ r.customer }}</td><td>{{ r.balance }}</td>
+              <td><span class="sa-pill bad">{{ r.days }}d</span></td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<div class="sa-empty">No overdue invoices. 🎉</div>{% endif %}
+    </div>
+    {% endif %}
+    {% if t %}
+    <div class="sa-card">
+      <div class="sa-card-h"><h3>Expired in the last 30 days</h3><span class="sa-sub">win them back</span></div>
+      {% if t.expired_recently %}
+      <table class="sa-table">
+        <thead><tr><th>Workspace</th><th>Plan</th><th>Ended</th><th></th></tr></thead>
+        <tbody>{% for r in t.expired_recently %}
+          <tr><td><a class="sa-name" href="{{ r.url }}">{{ r.name }}</a><div class="sa-sub">{{ r.email }}</div></td><td>{{ r.plan }}</td>
+              <td>{{ r.ends|date:"j M" }}</td>
+              <td style="text-align:right"><a class="sa-btn" href="{{ r.invoice_url }}" style="padding:4px 10px">Renewal invoice</a></td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<div class="sa-empty">Nobody's plan ran out recently.</div>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+</div>
+{% endwith %}
+{% endif %}
+{% endblock %}

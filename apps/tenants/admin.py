@@ -93,8 +93,13 @@ class TenantAdmin(ModelAdmin):
         return form
     ordering = ["-created_at"]
     inlines = [DomainInline]
+    # Buttons on one tenant's page.
+    actions_detail = [
+        "detail_load_dispositions", "detail_send_welcome", "detail_new_invoice", "detail_new_quotation",
+    ]
     actions = [
         "suspend_tenants", "activate_tenants", "reset_trial", "sync_subscriptions", "send_welcome_emails",
+        "load_dispositions",
         "grant_hrms", "grant_erp_sales", "grant_recruitment", "grant_ai_suite", "grant_outreach",
         "revoke_hrms", "revoke_erp_sales", "revoke_recruitment", "revoke_ai_suite", "revoke_outreach",
     ]
@@ -329,6 +334,63 @@ class TenantAdmin(ModelAdmin):
             count += 1
             
         self.message_user(request, f"✅ Synced subscriptions for {count} tenant(s).")
+
+    # ---- Default call outcomes ------------------------------------------
+
+    def _load_dispositions(self, tenant) -> dict:
+        from django_tenants.utils import schema_context
+
+        from apps.calls.disposition_defaults import upgrade_dispositions
+        from apps.calls.models import CallDisposition
+
+        with schema_context(tenant.schema_name):
+            before = CallDisposition.objects.count()
+            upgrade_dispositions(CallDisposition)
+            after = CallDisposition.objects.count()
+        return {"before": before, "after": after}
+
+    @action(description="Load default call dispositions")
+    def load_dispositions(self, request, queryset):
+        """Add any missing default call outcomes. Existing and custom ones are kept."""
+        from django.contrib import messages
+
+        done = []
+        for tenant in queryset.exclude(schema_name="public"):
+            try:
+                r = self._load_dispositions(tenant)
+                done.append(f"{tenant.schema_name} ({r['after'] - r['before']} added, {r['after']} total)")
+            except Exception as exc:  # noqa: BLE001
+                self.message_user(request, f"❌ {tenant.schema_name}: {exc}", level=messages.ERROR)
+        if done:
+            self.message_user(request, "✅ Default call dispositions loaded: " + ", ".join(done))
+
+    @action(description="Load default dispositions", url_path="load-dispositions")
+    def detail_load_dispositions(self, request, object_id):
+        from django.shortcuts import redirect
+
+        self.load_dispositions(request, Tenant.objects.filter(pk=object_id))
+        return redirect("admin:tenants_tenant_change", object_id)
+
+    @action(description="Send welcome email", url_path="send-welcome")
+    def detail_send_welcome(self, request, object_id):
+        from django.shortcuts import redirect
+
+        self.send_welcome_emails(request, Tenant.objects.filter(pk=object_id))
+        return redirect("admin:tenants_tenant_change", object_id)
+
+    @action(description="New invoice", url_path="new-invoice")
+    def detail_new_invoice(self, request, object_id):
+        from django.shortcuts import redirect
+        from django.urls import reverse
+
+        return redirect(f"{reverse('admin:billing_invoice_add')}?tenant={object_id}")
+
+    @action(description="New quotation", url_path="new-quotation")
+    def detail_new_quotation(self, request, object_id):
+        from django.shortcuts import redirect
+        from django.urls import reverse
+
+        return redirect(f"{reverse('admin:billing_quotation_add')}?tenant={object_id}")
 
     @action(description="Send / Resend Welcome Email")
     def send_welcome_emails(self, request, queryset):

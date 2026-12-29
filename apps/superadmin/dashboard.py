@@ -205,6 +205,7 @@ def usage_stats(today: date) -> dict:
 
     agents = leads = calls_today = calls_month = 0
     failed = []
+    per_schema = {}  # schema → (active agents, leads, calls today); the Tenants list reads it
     tz = timezone.get_current_timezone()
     day_start = timezone.make_aware(datetime.combine(today, datetime.min.time()), tz)
     month_start = day_start.replace(day=1)
@@ -215,24 +216,36 @@ def usage_stats(today: date) -> dict:
             try:
               with transaction.atomic():  # a savepoint: one broken schema doesn't abort the rest
                 cur.execute(f"SELECT count(*) FROM {q}.authentication_agent WHERE is_active")
-                agents += cur.fetchone()[0]
+                a = cur.fetchone()[0]
                 cur.execute(f"SELECT count(*) FROM {q}.leads_lead WHERE NOT is_deleted")
-                leads += cur.fetchone()[0]
+                n = cur.fetchone()[0]
+                agents += a
+                leads += n
                 cur.execute(f"SELECT count(*) FILTER (WHERE started_at >= %s), count(*) "
                             f"FROM {q}.calls_calllog WHERE started_at >= %s", [day_start, month_start])
                 t, m = cur.fetchone()
                 calls_today += t
                 calls_month += m
+                per_schema[schema] = (a, n, t)
             except Exception:  # noqa: BLE001 — a broken schema must not hide the rest
                 failed.append(schema)
     data = {
         "agents": f"{agents:,}", "leads": f"{leads:,}", "calls_today": f"{calls_today:,}",
-        "calls_month": f"{calls_month:,}", "broken_schemas": failed,
+        "calls_month": f"{calls_month:,}", "broken_schemas": failed, "per_schema": per_schema,
         "took_ms": int((time.monotonic() - start) * 1000),
         "as_of": timezone.localtime().strftime("%H:%M"),
     }
     cache.set(USAGE_CACHE[0], data, USAGE_CACHE[1])
     return data
+
+
+def tenant_usage() -> dict:
+    """{schema: (active agents, leads, calls today)} — shares usage_stats' 10-minute cache."""
+    try:
+        return usage_stats(timezone.localdate()).get("per_schema") or {}
+    except Exception:  # noqa: BLE001 — a list column must not break the page
+        logger.warning("[SuperAdmin] tenant usage failed", exc_info=True)
+        return {}
 
 
 # ---- System health (cached) ---------------------------------------------------

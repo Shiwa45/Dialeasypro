@@ -8,7 +8,7 @@ from django.conf import settings
 from django.contrib import admin
 from django.db.models import Count, Q
 from django.utils import timezone
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 from unfold.admin import ModelAdmin, TabularInline
 from unfold.decorators import action, display
 
@@ -23,6 +23,60 @@ class DomainInline(TabularInline):
     extra = 1
     fields = ("domain", "is_primary")
     show_change_link = True
+    tab = True  # its own tab on the workspace page
+
+
+class AccessEndsFilter(admin.SimpleListFilter):
+    """When a workspace's access runs out: the trial end, or the paid period's end."""
+
+    title = "access ends"
+    parameter_name = "ends"
+
+    def lookups(self, request, model_admin):
+        return [("blocked", "Ended or switched off"), ("expired", "Already ended"), ("7", "In 7 days"), ("14", "In 14 days"),
+                ("30", "In 30 days"), ("none", "No end date")]
+
+    def queryset(self, request, queryset):
+        v = self.value()
+        now = timezone.now()
+        if v == "blocked":
+            usable = Q(is_active=True, subscription_status__in=SubscriptionStatus.ACTIVE_STATUSES)
+            return queryset.filter(~usable | Q(access_end__lt=now))
+        if v == "expired":
+            return queryset.filter(access_end__lt=now)
+        if v in ("7", "14", "30"):
+            return queryset.filter(access_end__gte=now, access_end__lte=now + timezone.timedelta(days=int(v)))
+        if v == "none":
+            return queryset.filter(access_end__isnull=True)
+        return queryset
+
+
+MODULE_SHORT = {"hrms": "HRMS", "erp_sales": "Sales & Billing", "recruitment": "Recruitment",
+                "ai_suite": "AI", "outreach": "Outreach"}
+
+
+def _initials(name: str) -> str:
+    parts = [p for p in (name or "?").split() if p[:1].isalnum()]
+    return "".join(p[0] for p in parts[:2]).upper() or "?"
+
+
+def _meter(used, cap) -> str:
+    """'12 / 20' with a thin bar; amber at 80 %, red when full."""
+    if used is None:
+        return format_html('<span class="text-base-400">—</span>')
+    if not cap:
+        return format_html('<span class="font-medium">{}</span> <span class="text-base-400">/ ∞</span>',
+                           f"{used:,}")
+    pct = min(100, round(used * 100 / cap))
+    colour = "#dc2626" if pct >= 100 else "#d97706" if pct >= 80 else "var(--color-primary-600)"
+    colour = colour if colour.startswith("#") else f"rgb({colour})"
+    return format_html(
+        '<div style="min-width:92px"><span class="font-medium">{}</span>'
+        '<span class="text-base-400"> / {}</span>'
+        '<div style="height:4px;border-radius:9px;background:rgba(127,127,127,.18);margin-top:4px">'
+        '<div style="height:4px;border-radius:9px;width:{}%;background:{}"></div></div></div>',
+        f"{used:,}", f"{cap:,}", pct, colour,
+    )
 
 
 @admin.register(Tenant)
@@ -32,26 +86,31 @@ class TenantAdmin(ModelAdmin):
     Supports bulk suspend/activate and plan assignment.
     """
 
+    # The list: one line per workspace that answers "who, which plan, can
+    # they use it, until when, how full are they, what extras do they have".
     list_display = [
-        "company_name_display",
-        "schema_name",
-        "primary_contact_email",
-        "subscription_status_badge",
-        "plan_name",
-        "agent_cap",
-        "total_agents",
-        "total_leads",
-        "trial_days_left",
-        "is_active_badge",
-        "created_at",
+        "workspace",
+        "plan_col",
+        "status_col",
+        "access_until",
+        "users_col",
+        "leads_col",
+        "addons_col",
+        "created_col",
     ]
     list_filter = [
+        AccessEndsFilter,
         "subscription_status",
+        "plan",
         "is_active",
         "industry",
-        "plan",
         "onboarding_completed",
     ]
+    list_per_page = 25
+    list_before_template = "admin/tenants/tenant_list_before.html"
+    change_form_before_template = "admin/tenants/tenant_form_before.html"
+    warn_unsaved_form = True
+    actions_row = ["row_new_invoice", "row_new_quotation", "row_load_dispositions"]
     search_fields = [
         "company_name",
         "schema_name",
@@ -90,6 +149,9 @@ class TenantAdmin(ModelAdmin):
             if obj is not None and obj.plan_id:
                 keep |= Q(pk=obj.plan_id)
             field.queryset = Plan.objects.filter(keep).order_by("sort_order")
+        for name, rows in (("billing_address", 3), ("internal_notes", 5)):
+            if name in form.base_fields:
+                form.base_fields[name].widget.attrs["rows"] = rows
         return form
     ordering = ["-created_at"]
     inlines = [DomainInline]
@@ -449,56 +511,40 @@ class TenantAdmin(ModelAdmin):
             
         self.message_user(request, f"✅ Queued welcome emails for {count} tenant(s).", level=messages.SUCCESS)
 
+    # Tabs on a workspace's page (Unfold: a fieldset with the "tab" class).
     fieldsets = (
         (
-            "Company Information",
+            "Company",
             {
+                "classes": ["tab"],
                 "fields": (
-                    "company_name",
-                    "schema_name",
-                    "industry",
-                    "gstin",
+                    ("company_name", "schema_name"),
+                    ("industry", "gstin"),
+                    ("primary_contact_name", "primary_contact_email", "primary_contact_phone"),
+                    "billing_address",
+                    ("city", "state", "pincode"),
                     "logo",
-                )
+                ),
             },
         ),
         (
-            "Billing Address",
+            "Plan & limits",
             {
-                "fields": ("billing_address", "city", "state", "pincode"),
-                "classes": ("collapse",),
-            },
-        ),
-        (
-            "Primary Contact",
-            {
+                "classes": ["tab"],
                 "fields": (
-                    "primary_contact_name",
-                    "primary_contact_email",
-                    "primary_contact_phone",
-                )
-            },
-        ),
-        (
-            "Plan & Subscription",
-            {
-                "fields": (
-                    "plan",
-                    "max_agents_override",
-                    "max_leads_override",
-                    "ai_minutes_override",
-                    "ai_minutes_used",
-                    "whatsapp_media_storage_gb",
-                    "whatsapp_media_used",
-                    "subscription_status",
-                    "trial_ends_at",
-                    "is_active",
-                )
+                    ("plan", "subscription_status"),
+                    ("trial_ends_at", "is_active"),
+                    ("max_agents_override", "max_leads_override", "max_queues_override"),
+                    ("ai_minutes_override", "ai_minutes_used"),
+                    ("whatsapp_media_storage_gb", "whatsapp_media_used"),
+                ),
+                "description": "Overrides beat the plan for this workspace only. Leave them blank to use the plan's numbers.",
             },
         ),
         (
             "AI",
             {
+                "classes": ["tab"],
                 "fields": ("ai_transcription_provider", "ai_summary_provider", "ai_call_language"),
                 "description": (
                     "Leave the providers on “Platform default” to use System → AI Providers. "
@@ -506,62 +552,195 @@ class TenantAdmin(ModelAdmin):
                     "a client whose calls are in Tamil. The call language is also editable by the "
                     "tenant's admin in their own Settings."
                 ),
-                "classes": ("collapse",),
             },
         ),
         (
-            "Onboarding",
+            "Setup",
             {
-                "fields": ("onboarding_completed", "onboarding_step"),
-                "classes": ("collapse",),
-            },
-        ),
-        (
-            "Branding",
-            {
-                "fields": ("primary_color", "custom_domain"),
-                "classes": ("collapse",),
-            },
-        ),
-        (
-            "Locale",
-            {
-                "fields": ("timezone", "language_preference"),
-                "classes": ("collapse",),
-            },
-        ),
-        (
-            "Lead import fields",
-            {
-                "fields": ("import_fields_link",),
+                "classes": ["tab"],
+                "fields": (
+                    "import_fields_link",
+                    ("onboarding_completed", "onboarding_step"),
+                    ("primary_color", "custom_domain"),
+                    ("timezone", "language_preference"),
+                ),
                 "description": (
-                    "The spreadsheet columns this client can map onto, on top of the "
+                    "Import fields: the spreadsheet columns this client can map onto, on top of the "
                     "standard ones. Only this panel can change them."
                 ),
             },
         ),
         (
-            "Usage Statistics",
+            "Notes & history",
             {
-                "fields": ("total_agents", "total_leads", "total_calls_today"),
-                "classes": ("collapse",),
-            },
-        ),
-        (
-            "Internal Notes",
-            {
-                "fields": ("internal_notes",),
-                "classes": ("collapse",),
-            },
-        ),
-        (
-            "Timestamps",
-            {
-                "fields": ("created_at", "updated_at"),
-                "classes": ("collapse",),
+                "classes": ["tab"],
+                "fields": ("internal_notes", ("created_at", "updated_at")),
             },
         ),
     )
+
+    # ---- List columns ----------------------------------------
+
+    def changelist_view(self, request, extra_context=None):
+        from apps.superadmin.dashboard import tenant_usage
+
+        self._usage = tenant_usage()  # one cached read for the whole page
+        extra_context = {**(extra_context or {}), "tenant_summary": self._summary()}
+        return super().changelist_view(request, extra_context=extra_context)
+
+    def _summary(self) -> list[dict]:
+        """The chips above the list; each one opens the list filtered to it."""
+        from django.urls import reverse
+
+        base = reverse("admin:tenants_tenant_changelist")
+        qs = self.get_queryset(None)
+        now = timezone.now()
+        usable = Q(is_active=True, subscription_status__in=SubscriptionStatus.ACTIVE_STATUSES)
+        return [
+            {"label": "All workspaces", "n": qs.count(), "url": base, "tone": "base"},
+            {"label": "Paying", "n": qs.filter(usable, subscription_status=SubscriptionStatus.ACTIVE).count(),
+             "url": f"{base}?subscription_status__exact=active&is_active__exact=1", "tone": "green"},
+            {"label": "On trial", "n": qs.filter(usable, subscription_status=SubscriptionStatus.TRIAL).count(),
+             "url": f"{base}?subscription_status__exact=trial&is_active__exact=1", "tone": "blue"},
+            {"label": "Ending in 14 days",
+             "n": qs.filter(usable, access_end__gte=now, access_end__lte=now + timezone.timedelta(days=14)).count(),
+             "url": f"{base}?ends=14", "tone": "amber"},
+            {"label": "Ended / switched off", "n": qs.exclude(usable).count() + qs.filter(usable, access_end__lt=now).count(),
+             "url": f"{base}?ends=blocked", "tone": "red"},
+        ]
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        extra_context = extra_context or {}
+        try:
+            tenant = self.get_queryset(request).filter(pk=object_id).first()
+            if tenant is not None:
+                extra_context["tenant_card"] = self._card(tenant)
+        except Exception:  # noqa: BLE001 — the summary card must never block editing
+            pass
+        return super().change_view(request, object_id, form_url, extra_context)
+
+    def _card(self, t) -> dict:
+        from apps.superadmin.dashboard import tenant_usage
+
+        use = tenant_usage().get(t.schema_name)
+        cap = t.agent_limit()
+        lead_cap = t.max_leads_override if t.max_leads_override is not None else getattr(t.plan, "max_leads", None)
+        status = self.status_col(t)
+        end, end_note, end_tone = None, "", ""
+        if getattr(t, "access_end", None):
+            end = timezone.localtime(t.access_end).strftime("%d %b %Y")
+            days = (timezone.localtime(t.access_end).date() - timezone.localdate()).days
+            end_note = f"ended {-days} days ago" if days < 0 else "ends today" if days == 0 else f"{days} days left"
+            end_tone = "bad" if days <= 7 else "warn" if days <= 14 else "ok"
+        now = timezone.now()
+        mods = sorted({MODULE_SHORT.get(e.module_key, e.module_key) for e in t.entitlements.all()
+                       if e.module_key and e.is_enabled and not (e.expires_at and e.expires_at <= now)})
+        return {
+            "plan": t.plan.name if t.plan else "No plan",
+            "price": (f"₹{t.plan.price_yearly:,.0f} a year" if t.plan and t.plan.price_yearly else "custom price"),
+            "status": status,
+            "status_tone": "ok" if status == "Active" else "bad" if status in ("Switched off", "Ended", "Cancelled", "Suspended") else "warn",
+            "since": f"created {timezone.localtime(t.created_at):%d %b %Y}" if t.created_at else "",
+            "end": end, "end_note": end_note, "end_tone": end_tone,
+            "users": f"{use[0]:,} / {cap:,}" if use and cap else (f"{use[0]:,}" if use else "—"),
+            "users_note": "own limit (override)" if t.max_agents_override is not None else "plan limit",
+            "leads": f"{use[1]:,} / {lead_cap:,}" if use and lead_cap else (f"{use[1]:,}" if use else "—"),
+            "calls": f"{use[2]:,} calls today" if use else "",
+            "addons": ", ".join(mods),
+        }
+
+    def _use(self, obj):
+        return getattr(self, "_usage", {}).get(obj.schema_name)
+
+    @display(description="Workspace", header=True, ordering="company_name")
+    def workspace(self, obj):
+        sub = " · ".join(x for x in (obj.schema_name, obj.primary_contact_email or obj.primary_contact_phone) if x)
+        return [obj.company_name or obj.schema_name, sub, _initials(obj.company_name or obj.schema_name)]
+
+    @display(description="Plan", ordering="plan__sort_order")
+    def plan_col(self, obj):
+        if not obj.plan:
+            return format_html('<span class="text-base-400">No plan</span>')
+        price = f"₹{obj.plan.price_yearly:,.0f}/yr" if obj.plan.price_yearly else "custom price"
+        return format_html('<div class="font-medium">{}</div><div class="text-xs text-base-500">{}</div>',
+                           obj.plan.name, price)
+
+    @display(description="Status", ordering="subscription_status", label={
+        "Active": "success", "Trial": "info", "Past due": "warning", "Paused": "default",
+        "Cancelled": "danger", "Suspended": "danger", "Switched off": "danger", "Ended": "danger",
+    })
+    def status_col(self, obj):
+        if not obj.is_active:
+            return "Switched off"
+        end = getattr(obj, "access_end", None)
+        if end and end < timezone.now() and obj.subscription_status in SubscriptionStatus.ACTIVE_STATUSES:
+            return "Ended"
+        return obj.get_subscription_status_display()
+
+    @display(description="Access until", ordering="access_end")
+    def access_until(self, obj):
+        end = getattr(obj, "access_end", None)
+        if not end:
+            return format_html('<span class="text-base-400">—</span>')
+        days = (timezone.localtime(end).date() - timezone.localdate()).days
+        if days < 0:
+            chip, bg, fg = f"{-days}d ago", "rgba(220,38,38,.12)", "#dc2626"
+        elif days <= 7:
+            chip, bg, fg = f"{days}d left", "rgba(220,38,38,.12)", "#dc2626"
+        elif days <= 14:
+            chip, bg, fg = f"{days}d left", "rgba(217,119,6,.14)", "#d97706"
+        else:
+            chip, bg, fg = f"{days}d left", "rgba(5,150,105,.12)", "#059669"
+        return format_html(
+            '<div class="whitespace-nowrap">{}</div>'
+            '<span style="display:inline-block;margin-top:2px;padding:1px 7px;border-radius:99px;'
+            'font-size:11px;font-weight:600;background:{};color:{}">{}</span>',
+            timezone.localtime(end).strftime("%d %b %Y"), bg, fg, chip,
+        )
+
+    @display(description="Users")
+    def users_col(self, obj):
+        u = self._use(obj)
+        return _meter(u[0] if u else None, obj.agent_limit())
+
+    @display(description="Leads")
+    def leads_col(self, obj):
+        u = self._use(obj)
+        cap = obj.max_leads_override if obj.max_leads_override is not None else getattr(obj.plan, "max_leads", None)
+        return _meter(u[1] if u else None, cap or None)
+
+    @display(description="Add-ons")
+    def addons_col(self, obj):
+        now = timezone.now()
+        mods = sorted({e.module_key for e in obj.entitlements.all()
+                       if e.module_key and e.is_enabled and not (e.expires_at and e.expires_at <= now)})
+        if not mods:
+            return format_html('<span class="text-base-400">—</span>')
+        return format_html_join(
+            " ", '<span style="display:inline-block;margin:1px 0;padding:1px 7px;border-radius:99px;font-size:11px;'
+            'font-weight:600;background:rgba(var(--color-primary-500),.12);color:rgb(var(--color-primary-600))">{}</span>',
+            ((MODULE_SHORT.get(m, m),) for m in mods),
+        )
+
+    @display(description="Created", ordering="created_at")
+    def created_col(self, obj):
+        return timezone.localtime(obj.created_at).strftime("%d %b %Y") if obj.created_at else "—"
+
+    # Row menu (⋮) on the list.
+    @action(description="New invoice", url_path="row-new-invoice")
+    def row_new_invoice(self, request, object_id):
+        return self.detail_new_invoice(request, object_id)
+
+    @action(description="New quotation", url_path="row-new-quotation")
+    def row_new_quotation(self, request, object_id):
+        return self.detail_new_quotation(request, object_id)
+
+    @action(description="Load default dispositions", url_path="row-load-dispositions")
+    def row_load_dispositions(self, request, object_id):
+        from django.shortcuts import redirect
+
+        self.load_dispositions(request, Tenant.objects.filter(pk=object_id))
+        return redirect("admin:tenants_tenant_changelist")
 
     # ---- Custom Display Columns ----------------------------
 
@@ -766,11 +945,24 @@ class TenantAdmin(ModelAdmin):
         self._revoke(request, queryset, "ai_suite")
 
     def get_queryset(self, request):
+        from django.db.models import Case, DateTimeField, OuterRef, Prefetch, Subquery, When
+
+        from apps.plans.models import Subscription, TenantEntitlement
+
+        paid_until = Subquery(
+            Subscription.objects.filter(tenant=OuterRef("pk"), status__in=SubscriptionStatus.ACTIVE_STATUSES)
+            .exclude(current_period_end__isnull=True)
+            .order_by("-current_period_end").values("current_period_end")[:1]
+        )
+        qs = Tenant.objects.all() if request is None else super().get_queryset(request)
         return (
-            super()
-            .get_queryset(request)
-            .exclude(schema_name="public")
+            qs.exclude(schema_name="public")
             .select_related("plan")
+            .annotate(access_end=Case(
+                When(subscription_status=SubscriptionStatus.TRIAL, then="trial_ends_at"),
+                default=paid_until, output_field=DateTimeField(),
+            ))
+            .prefetch_related(Prefetch("entitlements", queryset=TenantEntitlement.objects.exclude(module_key="")))
         )
 
 

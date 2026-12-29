@@ -139,6 +139,26 @@ def enforce_agent_quota(count: int = 1):
         raise exc
 
 
+def queue_limit() -> int | None:
+    """Active call queues this tenant may have. None = no cap (the tenant override wins)."""
+    tenant = current_tenant()
+    if tenant is not None and getattr(tenant, "max_queues_override", None) is not None:
+        return tenant.max_queues_override
+    return getattr(current_plan(), "max_queues", None) or None
+
+
+def enforce_queue_quota(count: int = 1):
+    """Raise PlanLimitExceededException (402) if `count` more active queues would breach the cap."""
+    limit = queue_limit()
+    if limit is None:
+        return
+    from apps.leads.models import CallQueue
+
+    current = CallQueue.objects.filter(is_active=True).count()
+    if current + count > limit:
+        raise PlanLimitExceededException(limit_type="queues", current=current, max_allowed=limit)
+
+
 def lead_limit(plan=None) -> int | None:
     """
     How many ACTIVE leads this tenant may hold. None = no cap.

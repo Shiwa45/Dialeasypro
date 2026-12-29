@@ -77,6 +77,10 @@ class FeatureKey:
     # Agents / read-only users may sign in to the WEB app (their own leads,
     # calls and performance). Without it they use the mobile app only.
     AGENT_WEB_ACCESS = "agent_web_access"
+    # Reports → Agent login (first login, breaks, idle/talk time). Was
+    # covered by AGENT_MONITORING; split so a plan can have live monitoring
+    # without it (dialsathi.com: Growth has monitoring, Enterprise adds this).
+    LOGIN_REPORTS = "login_reports"
 
     # ---- Reports & Analytics -------------------------------
     BASIC_REPORTS = "basic_reports"
@@ -128,7 +132,7 @@ class FeatureKey:
         CUSTOM_FIELDS, LEAD_SCORING, LEAD_PIPELINE, LEAD_IMPORT, LEAD_EXPORT,
         FOLLOW_UP_AUTOMATION, CONTACT_HISTORY,
         TEAM_MANAGEMENT, AGENT_MONITORING, AGENT_GPS_TRACKING, AGENT_PERFORMANCE_REPORTS,
-        AGENT_WEB_ACCESS,
+        AGENT_WEB_ACCESS, LOGIN_REPORTS,
         BASIC_REPORTS, ADVANCED_REPORTS, SCHEDULED_REPORTS, CUSTOM_DASHBOARDS,
         API_ACCESS, WHITE_LABEL, PRIORITY_SUPPORT,
         AI_CALL_TRANSCRIPTION, AI_CALL_INSIGHTS,
@@ -181,6 +185,7 @@ class FeatureKey:
         AGENT_GPS_TRACKING: "Agent GPS Tracking",
         AGENT_PERFORMANCE_REPORTS: "Agent Performance Reports",
         AGENT_WEB_ACCESS: "Agent Web Panel (agents sign in on the web)",
+        LOGIN_REPORTS: "Agent Login Reports (first login, breaks, idle time)",
         BASIC_REPORTS: "Basic Reports",
         ADVANCED_REPORTS: "Advanced Analytics & Reports",
         SCHEDULED_REPORTS: "Scheduled Email Reports",

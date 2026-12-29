@@ -178,6 +178,10 @@ class Tenant(TenantMixin, TimeStampedModel):
             "room without changing the plan for everyone on it."
         ),
     )
+    max_queues_override = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Call queue cap (override)",
+        help_text="Active call queues this workspace may have, instead of the plan's number. Blank = use the plan.",
+    )
     ai_minutes_override = models.PositiveIntegerField(
         null=True,
         blank=True,

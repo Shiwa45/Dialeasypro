@@ -1,0 +1,21 @@
+{# Top of one workspace's page: the facts a super admin checks first. #}
+{% if tenant_card %}
+<style>
+  .tc { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px; }
+  .tc > div { border:1px solid rgb(var(--color-base-200)); border-radius:10px; padding:12px 14px; background:#fff; }
+  html.dark .tc > div { background:rgb(var(--color-base-900)); border-color:rgb(var(--color-base-700)); }
+  .tc .k { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:rgb(var(--color-base-500)); }
+  .tc .v { font-size:16px; font-weight:600; margin-top:4px; color:rgb(var(--color-base-900)); }
+  html.dark .tc .v { color:rgb(var(--color-base-100)); }
+  .tc .s { font-size:12px; color:rgb(var(--color-base-500)); margin-top:2px; }
+  .tc .bad { color:#dc2626; } .tc .warn { color:#d97706; } .tc .ok { color:#059669; }
+</style>
+<div class="tc">
+  <div><div class="k">Plan</div><div class="v">{{ tenant_card.plan }}</div><div class="s">{{ tenant_card.price }}</div></div>
+  <div><div class="k">Status</div><div class="v {{ tenant_card.status_tone }}">{{ tenant_card.status }}</div><div class="s">{{ tenant_card.since }}</div></div>
+  <div><div class="k">Access until</div><div class="v">{{ tenant_card.end|default:"—" }}</div><div class="s {{ tenant_card.end_tone }}">{{ tenant_card.end_note }}</div></div>
+  <div><div class="k">Users</div><div class="v">{{ tenant_card.users }}</div><div class="s">{{ tenant_card.users_note }}</div></div>
+  <div><div class="k">Leads</div><div class="v">{{ tenant_card.leads }}</div><div class="s">{{ tenant_card.calls }}</div></div>
+  <div><div class="k">Add-ons</div><div class="v" style="font-size:14px">{{ tenant_card.addons|default:"None" }}</div><div class="s">via Actions on the Tenants list</div></div>
+</div>
+{% endif %}

@@ -106,7 +106,7 @@ class PlanAdmin(ModelAdmin):
         "price_yearly_display",
         "max_agents",
         "max_leads",
-        "storage_gb",
+        "max_queues",
         "feature_count",
         "is_active",
         "is_public",
@@ -157,6 +157,7 @@ class PlanAdmin(ModelAdmin):
                 "fields": (
                     "max_agents",
                     "max_leads",
+                    "max_queues",
                     "max_leads_per_day",
                     "max_whatsapp_bulk_per_day",
                     "max_email_bulk_per_day",

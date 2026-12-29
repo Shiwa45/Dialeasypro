@@ -73,6 +73,10 @@ class Plan(TimeStampedModel, SortableModel):
     max_sms_per_day = models.PositiveIntegerField(
         default=0, help_text="Max SMS per day."
     )
+    max_queues = models.PositiveIntegerField(
+        null=True, blank=True, verbose_name="Max call queues",
+        help_text="Active call queues allowed. Blank = unlimited.",
+    )
     storage_gb = models.PositiveIntegerField(
         default=5, help_text="Storage limit in GB (call recordings, attachments)."
     )

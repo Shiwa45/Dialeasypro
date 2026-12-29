@@ -1,0 +1,22 @@
+{% extends "admin/base.html" %}
+{# Unfold's base_site.html, plus small style fixes for every super-admin page. #}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block extrahead %}
+    {{ block.super }}
+    <style>
+        /* Dropdown lists. The "Action" select sits on the purple bar with white
+           text, and its options inherited that white text: on Windows the open
+           list is white, so the choices were invisible. Give every list its own
+           readable colours. */
+        select option, select optgroup { color: #111827; background-color: #ffffff; }
+        html.dark select option, html.dark select optgroup { color: #e5e7eb; background-color: #1f2937; }
+    </style>
+{% endblock %}
+
+{% block branding %}
+    <h1 id="site-name"><a href="{% url 'admin:index' %}">{{ site_header|default:_('Django administration') }}</a></h1>
+{% endblock %}
+
+{% block nav-global %}{% endblock %}

@@ -566,7 +566,7 @@ class AgentLoginReportView(APIView):
     """
 
     permission_classes = [IsManagerOrAdmin, HasFeatureAccess]
-    required_feature = FeatureKey.AGENT_MONITORING
+    required_feature = FeatureKey.LOGIN_REPORTS
     # So `?format=csv` (and Accept: text/csv) is not refused before get() runs.
     renderer_classes = [JSONRenderer, CSVRenderer]
 

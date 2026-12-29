@@ -1607,6 +1607,13 @@ class CallQueueListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         return CallQueue.objects.prefetch_related("memberships__agent").order_by("name")
 
+    def perform_create(self, serializer):
+        from apps.core.quotas import enforce_queue_quota
+
+        if serializer.validated_data.get("is_active", True):
+            enforce_queue_quota()
+        serializer.save()
+
 
 class CallQueueDetailView(generics.RetrieveUpdateDestroyAPIView):
     """
@@ -1620,6 +1627,10 @@ class CallQueueDetailView(generics.RetrieveUpdateDestroyAPIView):
         return CallQueue.objects.prefetch_related("memberships__agent")
 
     def perform_update(self, serializer):
+        if serializer.validated_data.get("is_active") and not serializer.instance.is_active:
+            from apps.core.quotas import enforce_queue_quota
+
+            enforce_queue_quota()  # switching a queue back on takes a slot
         queue = serializer.save()
         if not queue.is_active:
             # Switched off: its checked-out leads go back to their owners.

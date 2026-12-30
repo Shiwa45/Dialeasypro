@@ -604,3 +604,57 @@ class WhatsAppNumberRoute(models.Model):
 
     def __str__(self):
         return f"WhatsApp {self.display_phone or self.phone_number_id} → {self.tenant.schema_name}"
+
+
+def _this_month() -> str:
+    from django.utils import timezone
+
+    return timezone.localdate().strftime("%Y-%m")
+
+
+class AIMinutesTopUp(models.Model):
+    """
+    Extra AI call summary minutes given to one workspace for one month, on top
+    of its plan's (or its own override's) monthly allowance. Added from the
+    super admin (Tenant → "Add AI minutes"); every top-up is kept as history.
+    """
+
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="ai_topups")
+    minutes = models.PositiveIntegerField()
+    month = models.CharField(max_length=7, default=_this_month, db_index=True,
+                             help_text="YYYY-MM. The minutes count in this month only.")
+    note = models.CharField(max_length=200, blank=True, default="")
+    added_by = models.CharField(max_length=150, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "AI minutes top-up"
+        verbose_name_plural = "AI minutes top-ups"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"+{self.minutes} AI min for {self.tenant.schema_name} ({self.month})"
+
+
+class WebhookTokenRoute(models.Model):
+    """
+    Which workspace a website/webhook token belongs to, so the one public
+    address (https://api.<domain>/api/v1/integrations/webhook/<token>/) can
+    file a lead in the right workspace without the workspace's own domain.
+
+    Kept in step with each workspace's LeadSourceConfig rows by a signal
+    (apps/integrations/webhook_routes.py); a token missing here is looked up
+    across workspaces once and added.
+    """
+
+    token = models.CharField(max_length=64, unique=True)
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="webhook_routes")
+    config_id = models.CharField(max_length=64, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Webhook token route"
+        verbose_name_plural = "Webhook token routes"
+
+    def __str__(self):
+        return f"webhook …{self.token[-6:]} → {self.tenant.schema_name}"

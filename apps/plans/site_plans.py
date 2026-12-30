@@ -37,11 +37,13 @@ INCLUDED = [
     F.CALL_RECORDING_ACCESS,                           # call recording
     F.BASIC_REPORTS, F.AGENT_PERFORMANCE_REPORTS,      # agent reports
     F.AGENT_MONITORING,                                # live monitoring
+    F.LOGIN_REPORTS,                                   # login reports (user, 30 Dec: on Growth too)
     F.TEAM_MANAGEMENT,                                 # user management
 ]
 
-# Enterprise only: "call insights, login reports, and AI call summary".
-ENTERPRISE_EXTRA = [F.AI_CALL_TRANSCRIPTION, F.AI_CALL_INSIGHTS, F.LOGIN_REPORTS]
+# Enterprise only: "call insights and AI call summary". (The site also lists
+# login reports here; the user put them on Growth as well, 30 Dec 2026.)
+ENTERPRISE_EXTRA = [F.AI_CALL_TRANSCRIPTION, F.AI_CALL_INSIGHTS]
 
 # Sold as add-ons on both plans (the site: HRMS, Sales & Billing, AI Call
 # Summary, Bulk mailing, WhatsApp automation, Bulk WhatsApp, Business WhatsApp
@@ -77,7 +79,7 @@ SITE_PLANS = {
     "enterprise": {
         "fields": {
             "name": "Enterprise",
-            "description": "Everything in Growth plus call insights, login reports and AI call summary: "
+            "description": "Everything in Growth plus call insights and AI call summary: "
                            "up to 20 users, 5 queues and 2 lakh contacts.",
             "price_yearly": Decimal("19999.00"),
             "price_monthly": Decimal("1667.00"),   # "works out to ₹1,667 a month"

@@ -13,7 +13,7 @@ from unfold.admin import ModelAdmin, TabularInline
 from unfold.decorators import action, display
 
 from apps.core.constants import SubscriptionStatus
-from apps.tenants.models import Domain, Tenant
+from apps.tenants.models import AIMinutesTopUp, Domain, Tenant
 
 
 class DomainInline(TabularInline):
@@ -79,6 +79,17 @@ def _meter(used, cap) -> str:
     )
 
 
+class AIMinutesTopUpInline(TabularInline):
+    """History of AI minutes added to this workspace (a tab on its page)."""
+
+    model = AIMinutesTopUp
+    extra = 0
+    tab = True
+    verbose_name_plural = "AI minute top-ups"
+    fields = ("month", "minutes", "note", "added_by", "created_at")
+    readonly_fields = ("added_by", "created_at")
+
+
 @admin.register(Tenant)
 class TenantAdmin(ModelAdmin):
     """
@@ -110,7 +121,7 @@ class TenantAdmin(ModelAdmin):
     list_before_template = "admin/tenants/tenant_list_before.html"
     change_form_before_template = "admin/tenants/tenant_form_before.html"
     warn_unsaved_form = True
-    actions_row = ["row_new_invoice", "row_new_quotation", "row_load_dispositions"]
+    actions_row = ["row_add_ai_minutes", "row_new_invoice", "row_new_quotation", "row_load_dispositions"]
     search_fields = [
         "company_name",
         "schema_name",
@@ -154,10 +165,11 @@ class TenantAdmin(ModelAdmin):
                 form.base_fields[name].widget.attrs["rows"] = rows
         return form
     ordering = ["-created_at"]
-    inlines = [DomainInline]
+    inlines = [DomainInline, AIMinutesTopUpInline]
     # Buttons on one tenant's page.
     actions_detail = [
-        "detail_load_dispositions", "detail_send_welcome", "detail_new_invoice", "detail_new_quotation",
+        "detail_add_ai_minutes", "detail_load_dispositions", "detail_send_welcome",
+        "detail_new_invoice", "detail_new_quotation",
     ]
     actions = [
         "suspend_tenants", "activate_tenants", "reset_trial", "sync_subscriptions", "send_welcome_emails",
@@ -647,7 +659,24 @@ class TenantAdmin(ModelAdmin):
             "leads": f"{use[1]:,} / {lead_cap:,}" if use and lead_cap else (f"{use[1]:,}" if use else "—"),
             "calls": f"{use[2]:,} calls today" if use else "",
             "addons": ", ".join(mods),
+            "ai": self._ai_card(t),
         }
+
+    def _ai_card(self, t) -> dict:
+        from django_tenants.utils import schema_context
+
+        from apps.ai import minutes
+
+        try:
+            with schema_context(t.schema_name):
+                st = minutes.state(t)
+        except Exception:  # noqa: BLE001
+            return {"value": "—", "note": ""}
+        if st["allowance"] is None:
+            return {"value": f"{st['used']:,} used", "note": "unlimited (no number set)", "tone": "warn"}
+        return {"value": f"{st['used']:,} / {st['allowance']:,}",
+                "note": f"+{st['added']:,} added this month" if st["added"] else "this month",
+                "tone": "bad" if st["used"] >= st["allowance"] else ""}
 
     def _use(self, obj):
         return getattr(self, "_usage", {}).get(obj.schema_name)
@@ -725,6 +754,74 @@ class TenantAdmin(ModelAdmin):
     @display(description="Created", ordering="created_at")
     def created_col(self, obj):
         return timezone.localtime(obj.created_at).strftime("%d %b %Y") if obj.created_at else "—"
+
+    # ---- AI minutes top-up ------------------------------------
+
+    @action(description="Add AI minutes", url_path="add-ai-minutes")
+    def detail_add_ai_minutes(self, request, object_id):
+        return self._add_ai_minutes(request, object_id)
+
+    @action(description="Add AI minutes", url_path="row-add-ai-minutes")
+    def row_add_ai_minutes(self, request, object_id):
+        return self._add_ai_minutes(request, object_id)
+
+    def _add_ai_minutes(self, request, object_id):
+        from datetime import date
+
+        from django.contrib import messages
+        from django.shortcuts import get_object_or_404, redirect, render
+        from django.urls import reverse
+        from django_tenants.utils import schema_context
+
+        from apps.ai import minutes
+
+        tenant = get_object_or_404(Tenant, pk=object_id)
+        today = timezone.localdate()
+        nxt = date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+        months = [(today.strftime("%Y-%m"), today.strftime("%B %Y") + " (this month)"),
+                  (nxt.strftime("%Y-%m"), nxt.strftime("%B %Y"))]
+        form = {"minutes": "", "month": months[0][0], "note": ""}
+        error = ""
+        if request.method == "POST":
+            form = {k: (request.POST.get(k) or "").strip() for k in form}
+            try:
+                n = int(form["minutes"])
+                if not 1 <= n <= 1_000_000:
+                    raise ValueError
+            except ValueError:
+                error = "Enter a whole number of minutes (1 or more)."
+            else:
+                month = form["month"] if form["month"] in dict(months) else months[0][0]
+                AIMinutesTopUp.objects.create(tenant=tenant, minutes=n, month=month, note=form["note"][:200],
+                                              added_by=str(request.user)[:150])
+                messages.success(request, f"✅ Added {n:,} AI minutes to {tenant.company_name} for {dict(months)[month]}.")
+                return redirect("admin:tenants_tenant_change", tenant.pk)
+
+        with schema_context(tenant.schema_name):
+            try:
+                st = minutes.state(tenant)
+            except Exception:  # noqa: BLE001 — a schema without the AI tables still gets the form
+                st = {"allowance": None, "plan_allowance": minutes.base_allowance(tenant),
+                      "added": minutes.added(tenant), "used": 0}
+        return render(request, "admin/tenants/add_ai_minutes.html", {
+            **self.admin_site.each_context(request),
+            "title": f"Add AI minutes — {tenant.company_name}",
+            "tenant": tenant, "form": form, "error": error, "months": months,
+            "base": st["plan_allowance"], "added": st["added"], "used": st["used"], "allowance": st["allowance"],
+            "base_source": "own override" if tenant.ai_minutes_override is not None else "plan",
+            "history": AIMinutesTopUp.objects.filter(tenant=tenant)[:12],
+            "change_url": reverse("admin:tenants_tenant_change", args=[tenant.pk]),
+        })
+
+    def save_formset(self, request, form, formset, change):
+        instances = formset.save(commit=False)
+        for obj in formset.deleted_objects:
+            obj.delete()
+        for obj in instances:
+            if isinstance(obj, AIMinutesTopUp) and not obj.added_by:
+                obj.added_by = str(request.user)[:150]
+            obj.save()
+        formset.save_m2m()
 
     # Row menu (⋮) on the list.
     @action(description="New invoice", url_path="row-new-invoice")
@@ -810,8 +907,9 @@ class TenantAdmin(ModelAdmin):
         except Exception:  # noqa: BLE001 — a display helper must not break the page
             return "—"
         if st["allowance"] is None:
-            return f"{st['used']} min this month (unlimited)"
-        return f"{st['used']} of {st['allowance']} min this month"
+            return f"{st['used']} min this month (unlimited — no monthly number on the plan or override)"
+        extra = f" ({st['plan_allowance']} monthly + {st['added']} added)" if st["added"] else ""
+        return f"{st['used']} of {st['allowance']} min this month{extra}"
 
     ai_minutes_used.short_description = "AI minutes used"
 

@@ -16,6 +16,7 @@
   <div><div class="k">Access until</div><div class="v">{{ tenant_card.end|default:"—" }}</div><div class="s {{ tenant_card.end_tone }}">{{ tenant_card.end_note }}</div></div>
   <div><div class="k">Users</div><div class="v">{{ tenant_card.users }}</div><div class="s">{{ tenant_card.users_note }}</div></div>
   <div><div class="k">Leads</div><div class="v">{{ tenant_card.leads }}</div><div class="s">{{ tenant_card.calls }}</div></div>
+  <div><div class="k">AI minutes</div><div class="v">{{ tenant_card.ai.value }}</div><div class="s {{ tenant_card.ai.tone }}">{{ tenant_card.ai.note }} · <a href="../add-ai-minutes/" style="color:rgb(var(--color-primary-600))">add</a></div></div>
   <div><div class="k">Add-ons</div><div class="v" style="font-size:14px">{{ tenant_card.addons|default:"None" }}</div><div class="s">via Actions on the Tenants list</div></div>
 </div>
 {% endif %}

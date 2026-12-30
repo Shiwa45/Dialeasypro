@@ -18,6 +18,7 @@ from django.views.generic import RedirectView
 
 from apps.core.views import HealthCheckView
 from apps.integrations.google_ads_connect_views import GoogleOAuthCallbackView
+from apps.integrations.views import PublicWebhookView
 from apps.integrations.meta_connect_views import (
     MetaOAuthCallbackView, MetaPlatformLeadgenWebhookView, MetaPlatformWhatsAppWebhookView,
 )
@@ -47,6 +48,10 @@ urlpatterns = [
     # tenant's number, routed by phone number id.
     path("api/v1/public/meta/whatsapp/", MetaPlatformWhatsAppWebhookView.as_view(),
          name="meta_platform_whatsapp_webhook"),
+
+    # ---- Website forms / generic webhooks -----------------
+    # One address for every workspace: the token names the workspace.
+    path("api/v1/integrations/webhook/<str:token>/", PublicWebhookView.as_view(), name="public_generic_webhook"),
 
     # ---- Public API (no auth required) ---------------------
     # Includes: /register/, /check-subdomain/, /plans/

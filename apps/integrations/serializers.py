@@ -68,6 +68,18 @@ class LeadSourceConfigSerializer(serializers.ModelSerializer):
         # signature it is the only proof a delivery is genuine, and a bare
         # URL is refused.
         dedicated = DEDICATED_WEBHOOK_PATHS.get(obj.source)
+        if not dedicated:
+            # Website / generic webhook: the one public address, the same for
+            # every workspace (the token names the workspace). The workspace's
+            # own address still works for links handed out before.
+            from django.conf import settings
+
+            from apps.core.utils import public_api_base_url
+
+            # Only when the server names its public API host (else that guess
+            # can be the web app's domain, where nothing would arrive).
+            if getattr(settings, "PUBLIC_API_URL", "") or getattr(settings, "META_OAUTH_REDIRECT_URI", ""):
+                return f"{public_api_base_url()}/api/v1/integrations/webhook/{obj.webhook_token}/"
         path = (
             f"{dedicated}?token={obj.webhook_token}" if dedicated
             else f"/api/v1/integrations/webhook/{obj.webhook_token}/"

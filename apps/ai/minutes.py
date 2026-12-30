@@ -1,8 +1,9 @@
 """
 AI call summary minutes: a monthly allowance per plan (or per tenant).
 
-    allowance = Tenant.ai_minutes_override, else the plan's ai_minutes_per_month
-                (None = unlimited, 0 = none)
+    allowance = (Tenant.ai_minutes_override, else the plan's ai_minutes_per_month)
+                + this month's top-ups (AIMinutesTopUp, added in the super admin)
+                (None = unlimited, 0 = none; top-ups don't change "unlimited")
     used      = minutes charged this calendar month (AIMinutesUsage rows)
 
 A call is charged once, when its recording is transcribed, rounded up to the
@@ -35,8 +36,8 @@ def minutes_for(seconds: int) -> int:
     return max(1, math.ceil((seconds or 0) / 60))
 
 
-def allowance(tenant=None) -> int | None:
-    """Minutes a month for the current tenant. None = unlimited."""
+def base_allowance(tenant=None) -> int | None:
+    """The monthly minutes before top-ups: the tenant's override, else the plan's. None = unlimited."""
     from apps.core.quotas import current_plan, current_tenant
 
     tenant = tenant if tenant is not None else current_tenant()
@@ -48,6 +49,29 @@ def allowance(tenant=None) -> int | None:
     return getattr(plan, "ai_minutes_per_month", None)
 
 
+def added(tenant=None, month: str | None = None) -> int:
+    """Minutes topped up for this tenant this month."""
+    from apps.core.quotas import current_tenant
+    from apps.tenants.models import AIMinutesTopUp
+
+    tenant = tenant if tenant is not None else current_tenant()
+    if tenant is None or not tenant.pk:
+        return 0
+    return AIMinutesTopUp.objects.filter(tenant_id=tenant.pk, month=month or this_month()).aggregate(
+        n=Sum("minutes"))["n"] or 0
+
+
+def allowance(tenant=None) -> int | None:
+    """Minutes this month for the current tenant, top-ups included. None = unlimited."""
+    from apps.core.quotas import current_tenant
+
+    tenant = tenant if tenant is not None else current_tenant()
+    base = base_allowance(tenant)
+    if base is None:
+        return None
+    return base + added(tenant)
+
+
 def used(month: str | None = None) -> int:
     from apps.ai.models import AIMinutesUsage
 
@@ -56,10 +80,17 @@ def used(month: str | None = None) -> int:
 
 
 def state(tenant=None) -> dict:
+    from apps.core.quotas import current_tenant
+
+    tenant = tenant if tenant is not None else current_tenant()
     cap = allowance(tenant)
+    base = base_allowance(tenant)
+    extra = added(tenant)
     spent = used()
     return {
         "allowance": cap,
+        "plan_allowance": base,
+        "added": extra,
         "used": spent,
         "remaining": None if cap is None else max(0, cap - spent),
         "month": this_month(),

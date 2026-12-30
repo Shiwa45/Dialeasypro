@@ -8,6 +8,14 @@ from .base import *  # noqa: F401, F403
 
 DEBUG = False
 
+# ---- Testing: made-up hosts ---------------------------------
+# Tests talk to invented addresses (api.unknown-host.test, x.example). The
+# .env's ALLOWED_HOSTS doesn't list them, and an unlisted host is a
+# DisallowedHost that django-tenants answers with an empty 404 before any
+# view runs — which looked like a broken feature each time. The reserved
+# .test / .example / .localhost names can never be real domains.
+ALLOWED_HOSTS = [*ALLOWED_HOSTS, ".test", ".example", ".localhost"]  # noqa: F405
+
 # ---- Testing: Use fast password hasher ---------------------
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 

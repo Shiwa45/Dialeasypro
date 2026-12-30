@@ -60,7 +60,7 @@ def test_apply_matches_the_site_and_keeps_existing_workspaces_whole(setup):
     assert (growth.max_agents, growth.max_leads, growth.max_queues) == (10, 100000, 3)
     on = _on(growth)
     assert F.BULK_WHATSAPP not in on and F.AI_CALL_INSIGHTS not in on and F.META_LEAD_ADS not in on
-    assert {F.AUTO_DIALER, F.AGENT_MONITORING, F.LEAD_IMPORT} <= on
+    assert {F.AUTO_DIALER, F.AGENT_MONITORING, F.LEAD_IMPORT, F.LOGIN_REPORTS} <= on
 
     enterprise = Plan.objects.get(slug="enterprise")  # created: it wasn't there
     assert {F.AI_CALL_INSIGHTS, F.LOGIN_REPORTS} <= _on(enterprise) and F.BULK_WHATSAPP not in _on(enterprise)

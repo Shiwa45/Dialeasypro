@@ -1,0 +1,53 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="container mx-auto" style="max-width:760px">
+  <form method="post" class="border border-base-200 rounded-md shadow-sm p-6 dark:border-base-800" style="display:flex;flex-direction:column;gap:14px">
+    {% csrf_token %}
+    <div>
+      <div class="font-semibold text-lg">Add AI call summary minutes</div>
+      <div class="text-sm" style="opacity:.75">{{ tenant.company_name }} ({{ tenant.schema_name }}) · plan {{ tenant.plan.name|default:"none" }}</div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px">
+      <div class="border border-base-200 rounded-md p-3 dark:border-base-700"><div class="text-xs" style="opacity:.7">MONTHLY ({{ base_source }})</div><div class="font-semibold text-lg">{% if base is None %}Unlimited{% else %}{{ base }}{% endif %}</div></div>
+      <div class="border border-base-200 rounded-md p-3 dark:border-base-700"><div class="text-xs" style="opacity:.7">ADDED THIS MONTH</div><div class="font-semibold text-lg">{{ added }}</div></div>
+      <div class="border border-base-200 rounded-md p-3 dark:border-base-700"><div class="text-xs" style="opacity:.7">USED THIS MONTH</div><div class="font-semibold text-lg">{{ used }}{% if allowance is not None %} <span style="opacity:.6;font-weight:400">of {{ allowance }}</span>{% endif %}</div></div>
+    </div>
+
+    {% if base is None %}
+      <div class="text-sm" style="background:rgba(217,119,6,.12);color:#b45309;padding:10px 12px;border-radius:6px">
+        This workspace has <b>unlimited</b> minutes: its plan has no monthly number and it has no override.
+        Minutes added now are recorded but change nothing until you set a number on the plan
+        (Plans &amp; Billing → Plans → AI call summary minutes / month) or a monthly override on this workspace.
+      </div>
+    {% endif %}
+    {% if error %}<div class="text-sm" style="color:#dc2626">{{ error }}</div>{% endif %}
+
+    <label class="text-sm font-semibold">Minutes to add
+      <input name="minutes" type="number" min="1" max="1000000" required value="{{ form.minutes }}" class="border border-base-200 rounded-md px-3 py-2 w-full dark:bg-base-900 dark:border-base-700" placeholder="e.g. 500">
+    </label>
+    <label class="text-sm font-semibold">For the month
+      <select name="month" class="border border-base-200 rounded-md px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+        {% for value, label in months %}<option value="{{ value }}" {% if value == form.month %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      <span class="text-xs" style="font-weight:400;opacity:.7">Top-ups count in that month only; the allowance renews on the 1st.</span>
+    </label>
+    <label class="text-sm font-semibold">Note <span style="font-weight:400;opacity:.7">(optional, e.g. invoice number)</span>
+      <input name="note" maxlength="200" value="{{ form.note }}" class="border border-base-200 rounded-md px-3 py-2 w-full dark:bg-base-900 dark:border-base-700">
+    </label>
+    <div style="display:flex;gap:10px">
+      <button type="submit" class="bg-primary-600 text-white font-semibold px-4 py-2 rounded-md">Add minutes</button>
+      <a href="{{ change_url }}" class="border border-base-200 px-4 py-2 rounded-md dark:border-base-700">Cancel</a>
+    </div>
+
+    {% if history %}
+      <div class="text-sm font-semibold" style="margin-top:8px">Earlier top-ups</div>
+      <table class="text-sm" style="width:100%">
+        {% for h in history %}
+          <tr style="border-top:1px solid rgba(127,127,127,.2)"><td style="padding:6px 0">{{ h.month }}</td><td>+{{ h.minutes }} min</td><td style="opacity:.7">{{ h.note }}</td><td style="opacity:.7;text-align:right">{{ h.added_by }} · {{ h.created_at|date:"d M Y" }}</td></tr>
+        {% endfor %}
+      </table>
+    {% endif %}
+  </form>
+</div>
+{% endblock %}

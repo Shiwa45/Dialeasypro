@@ -52,6 +52,37 @@ UNAUTHENTICATED_MESSAGE = (
 )
 
 
+def parse_body(request, raw_body: bytes) -> dict:
+    """
+    The delivery as a dict: JSON, or an ordinary HTML form post
+    (application/x-www-form-urlencoded or multipart/form-data) — a plain
+    <form action="…webhook URL…" method="post"> on a client's website needs
+    no JavaScript. Anything else is kept as {"raw": …}.
+    """
+    try:
+        data = json.loads(raw_body)
+        if isinstance(data, dict):
+            return data
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            return data[0]
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        pass
+    ctype = (request.content_type or "").lower()
+    if ctype in ("application/x-www-form-urlencoded", "multipart/form-data"):
+        try:
+            form = request.POST
+            return {k: (", ".join(v for v in form.getlist(k) if v) if len(form.getlist(k)) > 1 else form.get(k))
+                    for k in form.keys()}
+        except Exception:  # noqa: BLE001 — fall through to raw
+            pass
+    return {"raw": raw_body.decode("utf-8", errors="replace")[:5000]}
+
+
+# Website-form control fields: never saved on the lead.
+FORM_REDIRECT_FIELDS = ("_redirect", "_next", "redirect_url")
+FORM_HONEYPOT_FIELDS = ("_honey", "_gotcha")
+
+
 class BaseWebhookView(View):
     """
     Base class for all lead source webhook handlers.
@@ -86,10 +117,7 @@ class BaseWebhookView(View):
 
         # Log raw payload immediately (before any processing)
         raw_body = request.body
-        try:
-            payload = json.loads(raw_body)
-        except json.JSONDecodeError:
-            payload = {"raw": raw_body.decode("utf-8", errors="replace")[:5000]}
+        payload = parse_body(request, raw_body)
 
         log = WebhookLog.objects.create(
             source=self.source or "webhook",
@@ -665,7 +693,46 @@ class GenericWebhookView(BaseWebhookView):
         self.source = config.source
         self._config = config
 
-        return super().post(request, token=token, *args, **kwargs)
+        request.body  # noqa: B018 — read the raw body first, so request.POST can parse it after
+        is_form = (request.content_type or "").lower() in (
+            "application/x-www-form-urlencoded", "multipart/form-data")
+        if is_form and any((request.POST.get(f) or "").strip() for f in FORM_HONEYPOT_FIELDS):
+            # A bot filled the hidden field: answer as if it worked, file nothing.
+            return self._form_reply(request) if self._wants_page(request) else JsonResponse({"status": "ok"})
+
+        response = super().post(request, token=token, *args, **kwargs)
+        if is_form and response.status_code == 200 and self._wants_page(request):
+            # A plain HTML form navigates to this URL: send the visitor on
+            # (the form's _redirect field) or show a short thank-you page,
+            # never raw JSON.
+            return self._form_reply(request)
+        return response
+
+    @staticmethod
+    def _wants_page(request) -> bool:
+        accept = request.headers.get("Accept", "")
+        return "text/html" in accept and request.headers.get("X-Requested-With") != "XMLHttpRequest"
+
+    @staticmethod
+    def _form_reply(request):
+        from django.http import HttpResponseRedirect
+        from django.utils.html import escape
+        from urllib.parse import urlsplit
+
+        for field in FORM_REDIRECT_FIELDS:
+            target = (request.POST.get(field) or "").strip()
+            if target and urlsplit(target).scheme in ("http", "https") and urlsplit(target).netloc:
+                return HttpResponseRedirect(target, status=303)
+        back = request.headers.get("Referer", "")
+        back_link = (f'<p><a href="{escape(back)}">← Back to the website</a></p>'
+                     if urlsplit(back).scheme in ("http", "https") else "")
+        return HttpResponse(
+            "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>Thank you</title><div style='font-family:system-ui,sans-serif;max-width:480px;margin:15vh auto;"
+            "text-align:center;padding:0 20px'><h1 style='font-size:26px'>Thank you!</h1>"
+            f"<p style='color:#555'>We have received your details and will contact you shortly.</p>{back_link}</div>",
+            content_type="text/html; charset=utf-8",
+        )
 
     def _get_config(self):
         # The config found by its token. This returned None, so the base
@@ -681,6 +748,9 @@ class GenericWebhookView(BaseWebhookView):
         from apps.integrations.field_mapping import apply_field_mapping
 
         mapping = (config.options or {}).get("field_mapping", {}) if config else {}
+        payload = {k: v for k, v in payload.items()
+                   if k not in FORM_REDIRECT_FIELDS + FORM_HONEYPOT_FIELDS
+                   and k not in ("csrfmiddlewaretoken", "g-recaptcha-response")}
         lead_data, custom_values = apply_field_mapping(payload, mapping)
         lead_data["custom_values"] = custom_values
         lead_data["source_lead_id"] = payload.get("id") or payload.get("lead_id", "")
@@ -688,6 +758,41 @@ class GenericWebhookView(BaseWebhookView):
         duplicate_action = config.options.get("duplicate_action", "skip") if config else "skip"
         is_created, _ = self._create_or_update_lead(lead_data, config, duplicate_action)
         return (1, 0) if is_created else (0, 1)
+
+
+class PublicWebhookView(View):
+    """
+    POST https://api.<domain>/api/v1/integrations/webhook/{token}/
+
+    The same website/webhook delivery on the public (no-workspace) host: the
+    token says which workspace it is for (tenants.WebhookTokenRoute), and the
+    delivery is then handled exactly as on the workspace's own address.
+    """
+
+    @method_decorator(csrf_exempt)
+    def dispatch(self, *args, **kwargs):
+        return super().dispatch(*args, **kwargs)
+
+    def post(self, request, token, *args, **kwargs):
+        from apps.integrations.webhook_routes import tenant_for_token
+
+        tenant = tenant_for_token(token)
+        if tenant is None:
+            return HttpResponse("Invalid webhook token", status=401)
+        previous = connection.tenant if hasattr(connection, "tenant") else None
+        connection.set_tenant(tenant)
+        request.tenant = tenant
+        try:
+            return GenericWebhookView.as_view()(request, token=token)
+        finally:
+            if previous is not None:
+                connection.set_tenant(previous)
+            else:
+                connection.set_schema_to_public()
+
+    def get(self, request, token, *args, **kwargs):
+        return HttpResponse("This address accepts leads sent with POST (a website form or a webhook).",
+                            content_type="text/plain", status=405)
 
 
 # ============================================================
